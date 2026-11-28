@@ -91,7 +91,7 @@ static BCLIBCFFI_Shot make_shot(int32_t method, const Table &t, double sight_m, 
     s.config.cMinimumVelocity = 50.0;
     s.config.cMaximumDrop = -15000.0;
     s.config.cMaxIterations = 40;
-    s.config.cGravityConstant = -32.17405;
+    s.config.cGravityConstant = -9.80665 / 0.3048;
     s.config.cMinimumAltitude = -1500.0;
     s.method = static_cast<BCLIBCFFI_IntegrationMethod>(method);
     return s;
@@ -149,7 +149,7 @@ static void core_init(bclibc::BCLIBC_BaseEngine &eng, bclibc::BCLIBC_ShotProps p
 {
     eng.shot = std::move(props);
     eng.integrate_func = bclibc::BCLIBC_integrateRK4;
-    eng.config = bclibc::BCLIBC_Config(1.0, 5e-6, 50.0, -15000.0, 40, -32.17405, -1500.0);
+    eng.config = bclibc::BCLIBC_Config(1.0, 5e-6, 50.0, -15000.0, 40, -9.80665 / 0.3048, -1500.0);
     eng.gravity_vector = bclibc::BCLIBC_V3dT(0.0, eng.config.cGravityConstant, 0.0);
 }
 

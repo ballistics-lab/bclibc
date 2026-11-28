@@ -86,7 +86,7 @@ static BCLIBCFFI_Shot make_shot(double latitude_deg, double azimuth_deg, double 
     s.config.cMinimumVelocity = 50.0;
     s.config.cMaximumDrop = -15000.0;
     s.config.cMaxIterations = 40;
-    s.config.cGravityConstant = -32.17405;
+    s.config.cGravityConstant = -9.80665 / 0.3048;
     s.config.cMinimumAltitude = -1500.0;
     s.method = BCLIBCFFI_INTEGRATION_RK4;
     return s;

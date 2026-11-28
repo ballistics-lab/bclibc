@@ -75,7 +75,7 @@ static BCLIBCFFI_Shot make_shot(double latitude_deg, double azimuth_deg)
     s.config.cMinimumVelocity = 50.0;
     s.config.cMaximumDrop = -15000.0;
     s.config.cMaxIterations = 40;
-    s.config.cGravityConstant = -32.17405;
+    s.config.cGravityConstant = -9.80665 / 0.3048;
     s.config.cMinimumAltitude = -1500.0;
     s.method = BCLIBCFFI_INTEGRATION_RK4;
     return s;
@@ -106,10 +106,11 @@ static bool fire(const BCLIBCFFI_Shot &shot, BCLIBCFFI_TrajectoryData *out)
     return true;
 }
 
-// Python rk4_engine records on the shot, as (height ft, windage ft, time s).
-static const double kPyNone[3] = {3812.6376660554083, 0.0, 18.027424003001826};      // no latitude
-static const double kPyLat45Az90[3] = {3821.3722298252937, 9.5972698055716, 18.034165971032586};
-static const double kPyLatM30Az0[3] = {3812.627652956408, -11.17549475175098, 18.02743560588093};
+// Python rk4_engine records on the shot, as (height ft, windage ft, time s). Re-recorded with the exact gravity
+// (9.80665 / 0.3048 ft/s^2; was the rounded 32.17405) of py_ballisticcalc, the same value as the C++ core uses.
+static const double kPyNone[3] = {3812.637815224976, 0.0, 18.027424050493046};      // no latitude
+static const double kPyLat45Az90[3] = {3821.372379097513, 9.597269829057424, 18.034166018767166};
+static const double kPyLatM30Az0[3] = {3812.627802126008, -11.175494873303967, 18.027435653372475};
 
 // The C++ core differs from the Python engine by 1.3e-5 ft in height at 4000 m with Coriolis off already (the unit
 // constants and the interpolation of the record), so the Coriolis effect, the difference to the shot without it, is held
@@ -137,9 +138,9 @@ int main()
     BCLIBCFFI_TrajectoryData base;
     CHECK(fire(make_shot(std::nan(""), std::nan("")), &base));
     std::fprintf(stderr, "  no Coriolis: height %.13f windage %.13f time %.13f\n", base.height_ft, base.windage_ft, base.time);
-    CHECK(std::fabs(base.height_ft - 3812.6376527306379) < 1e-9);
+    CHECK(std::fabs(base.height_ft - 3812.6378127921821) < 1e-9);
     CHECK(base.windage_ft == 0.0);
-    CHECK(std::fabs(base.time - 18.0274246731772) < 1e-9);
+    CHECK(std::fabs(base.time - 18.0274246946094) < 1e-9);
     CHECK(std::fabs(base.height_ft - kPyNone[0]) < 5e-5);
 
     expect("lat 45 az 90", 45.0, 90.0, kPyLat45Az90, base);

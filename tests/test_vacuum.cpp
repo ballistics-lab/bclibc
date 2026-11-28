@@ -36,7 +36,7 @@ static const double kMach[] = {0.0, 0.8, 1.2, 3.0};
 static const double kCd[] = {0.26, 0.30, 0.55, 0.45};
 
 static const double kV = 800.0;                   // muzzle velocity (fps)
-static const double kG = 32.17405;                // |gravity| (ft/s^2), the config's
+static const double kG = 9.80665 / 0.3048;                 // |gravity| (ft/s^2), the config's
 static const double kElev = 30.0 * M_PI / 180.0;  // rises 2486 ft and flies 17.2 kft: far more than 30 ft
 
 static BCLIBCFFI_Shot make_shot(int32_t method, double pressure_hpa = 0.0)

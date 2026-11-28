@@ -71,7 +71,7 @@ static BCLIBCFFI_Shot make_shot(int32_t method, double sight_height_ft, const Li
     s.config.cMinimumVelocity = min_velocity;
     s.config.cMaximumDrop = lim.max_drop;
     s.config.cMaxIterations = 40;
-    s.config.cGravityConstant = -32.17405;
+    s.config.cGravityConstant = -9.80665 / 0.3048;
     s.config.cMinimumAltitude = lim.min_altitude;
     s.method = static_cast<BCLIBCFFI_IntegrationMethod>(method);
     return s;

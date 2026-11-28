@@ -54,15 +54,21 @@ namespace bclibc
      */
     const double BCLIBC_cLowestTempF = -130.0;
     /**
-     * @brief Conversion factor from meters to feet.
+     * @brief Conversion factor from meters to feet: exactly 1 / 0.3048 (the international foot is defined as 0.3048 m).
      */
-    const double BCLIBC_mToFeet = 3.280839895;
+    const double BCLIBC_mToFeet = 1.0 / 0.3048;
     /**
      * @brief Maximum distance in feet for a wind segment (used as a sentinel value).
      */
     const double BCLIBC_cMaxWindDistanceFeet = 1e8;
 
-    const double BCLIBC_cGravityImperial = 32.17405;
+    /**
+     * @brief Standard gravity in ft/s^2: exactly g0 / 0.3048 = 9.80665 / 0.3048 = 32.174048556...
+     *
+     * (g0 = 9.80665 m/s^2 and the foot = 0.3048 m are exact definitions. Evaluated as one IEEE double division, so
+     * py_ballisticcalc, which spells it the same way, gets the same bits.)
+     */
+    const double BCLIBC_cGravityImperial = 9.80665 / 0.3048;
 
     BCLIBC_Config::BCLIBC_Config(
         double cStepMultiplier,

@@ -93,7 +93,7 @@ static inline void tiny_bclibc__set_error(const char *msg)
         const real_t g = cfg->cGravityConstant;
         if (!(g < REAL_C(0.0) && g - g == REAL_C(0.0)))
         {
-            tiny_bclibc__set_error("gravity_constant must be negative and finite (ft/s^2, y axis up, e.g. -32.17405)");
+            tiny_bclibc__set_error("gravity_constant must be negative and finite (ft/s^2, y axis up, e.g. -32.17404855643044)");
             return TINY_BCLIBC_ERR_INVALID_ARG;
         }
         return TINY_BCLIBC_OK;

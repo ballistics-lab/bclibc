@@ -1172,7 +1172,7 @@ static bool test_vacuum_identity()
         std::printf("FAIL: vacuum find_apex\n");
         return false;
     }
-    const double vy = G7_BASIC::MV_FPS * std::sin(kElev), g = 32.17405;
+    const double vy = G7_BASIC::MV_FPS * std::sin(kElev), g = 9.80665 / 0.3048;
     ok &= identity::compare_scalar("vacuum apex height tiny vs closed form (ft)", tb_apex.height_ft, vy * vy / (2.0 * g), 0.5);
     ok &= identity::compare_scalar("vacuum apex height bclibc vs tiny (ft)", bc_raw.py, tb_apex.height_ft, 1e-3);
 

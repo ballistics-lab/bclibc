@@ -89,7 +89,7 @@ static BCLIBCFFI_Shot make_shot(double look_deg, int iterations)
     s.config.cMinimumVelocity = 50.0;
     s.config.cMaximumDrop = -10000.0;
     s.config.cMaxIterations = iterations;
-    s.config.cGravityConstant = -32.17405;
+    s.config.cGravityConstant = -9.80665 / 0.3048;
     s.config.cMinimumAltitude = -1500.0;
     s.method = BCLIBCFFI_INTEGRATION_RK4;
     return s;
@@ -159,7 +159,7 @@ static void test_core()
         bclibc::BCLIBC_BaseEngine eng;
         eng.shot = std::move(props.value());
         eng.integrate_func = bclibc::BCLIBC_integrateRK4;
-        eng.config = bclibc::BCLIBC_Config(1.0, 5e-6, 50.0, -10000.0, c.iterations, -32.17405, -1500.0);
+        eng.config = bclibc::BCLIBC_Config(1.0, 5e-6, 50.0, -10000.0, c.iterations, -9.80665 / 0.3048, -1500.0);
         eng.gravity_vector = bclibc::BCLIBC_V3dT(0.0, eng.config.cGravityConstant, 0.0);
         auto r = eng.find_max_range(c.low_deg, c.high_deg, 0.0003);
         CHECK(!bclibc::has_error(r));

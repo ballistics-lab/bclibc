@@ -98,7 +98,7 @@ namespace bclibc
     /**
      * @brief Rejects a gravity constant the integrators cannot work with.
      *
-     * The y axis points up, so the gravity constant is negative (-32.17405 ft/s^2 by default). With 0 or a positive
+     * The y axis points up, so the gravity constant is negative (-32.17404855643044 ft/s^2 by default, i.e. -9.80665 / 0.3048). With 0 or a positive
      * value the projectile never falls and no terminator is ever reached (an integration that never returns); a NaN or
      * an infinity is no gravity at all. One comparison per engine entry, never per step.
      *
@@ -111,7 +111,7 @@ namespace bclibc
         {
             return BCLIBC_Error{BCLIBC_InvalidArgumentError{
                 "Value error (gravity_constant must be negative and finite, in ft/s^2 with the y axis up, "
-                "e.g. -32.17405; got zero, a positive value, NaN or infinity)."}};
+                "e.g. -32.17404855643044; got zero, a positive value, NaN or infinity)."}};
         }
         return std::monostate{};
     };

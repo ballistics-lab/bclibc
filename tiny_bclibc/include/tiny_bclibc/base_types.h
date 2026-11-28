@@ -19,9 +19,11 @@ extern "C"
 #define TINY_BCLIBC_SPEED_SOUND_METRIC REAL_C(20.0467)
 #define TINY_BCLIBC_LAPSE_RATE_K_FT REAL_C(-0.0019812)
 #define TINY_BCLIBC_PRESSURE_EXPONENT REAL_C(5.255876)
-#define TINY_BCLIBC_M_TO_FEET REAL_C(3.280839895)
+/* exact: the foot is defined as 0.3048 m. Evaluated in double (one division, as bclibc and py do), then narrowed. */
+#define TINY_BCLIBC_M_TO_FEET ((real_t)(1.0 / 0.3048))
 #define TINY_BCLIBC_MAX_WIND_DIST_FT REAL_C(1e8)
-#define TINY_BCLIBC_GRAVITY_IMPERIAL REAL_C(32.17405)
+/* exact: g0 / foot = 9.80665 / 0.3048 ft/s^2, one double division, then narrowed */
+#define TINY_BCLIBC_GRAVITY_IMPERIAL ((real_t)(9.80665 / 0.3048))
 #define TINY_BCLIBC_DEG_TO_RAD REAL_C(0.017453292519943295)
 #define TINY_BCLIBC_MAX_INTEGRATION_RANGE REAL_C(3e6)
 

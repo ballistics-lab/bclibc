@@ -74,7 +74,7 @@ namespace
         s.config.cMinimumVelocity = 50;
         s.config.cMaximumDrop = -15000;
         s.config.cMaxIterations = 40;
-        s.config.cGravityConstant = static_cast<real_t>(-32.17405);
+        s.config.cGravityConstant = static_cast<real_t>(-9.80665 / 0.3048);
         s.config.cMinimumAltitude = -1500;
         return tiny_bclibc_build_shot_props(&s, g_curve, out);
     }

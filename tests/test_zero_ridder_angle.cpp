@@ -62,7 +62,7 @@ static BCLIBCFFI_Shot make_abi_shot(double sight_m, double v_mps, double look_de
     s.config.cMinimumVelocity = 50.0;
     s.config.cMaximumDrop = -15000.0;
     s.config.cMaxIterations = 40;
-    s.config.cGravityConstant = -32.17405;
+    s.config.cGravityConstant = -9.80665 / 0.3048;
     s.config.cMinimumAltitude = -1500.0;
     s.method = BCLIBCFFI_INTEGRATION_RK4;
     return s;
@@ -108,7 +108,7 @@ static void core_init(bclibc::BCLIBC_BaseEngine &eng, double sight_m, double v_m
 {
     eng.shot = core_props(sight_m, v_mps, look_deg);
     eng.integrate_func = bclibc::BCLIBC_integrateRK4;
-    eng.config = bclibc::BCLIBC_Config(1.0, accuracy, 50.0, -15000.0, 40, -32.17405, -1500.0);
+    eng.config = bclibc::BCLIBC_Config(1.0, accuracy, 50.0, -15000.0, 40, -9.80665 / 0.3048, -1500.0);
     eng.gravity_vector = bclibc::BCLIBC_V3dT(0.0, eng.config.cGravityConstant, 0.0);
 }
 

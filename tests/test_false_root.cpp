@@ -93,7 +93,7 @@ static BCLIBCFFI_Shot make_shot(int32_t method, const BCLIBCFFI_Wind *winds, int
     s.config.cMinimumVelocity = 50.0;
     s.config.cMaximumDrop = -15000.0;
     s.config.cMaxIterations = 40;
-    s.config.cGravityConstant = -32.17405;
+    s.config.cGravityConstant = -9.80665 / 0.3048;
     s.config.cMinimumAltitude = -1500.0;
     s.method = static_cast<BCLIBCFFI_IntegrationMethod>(method);
     return s;

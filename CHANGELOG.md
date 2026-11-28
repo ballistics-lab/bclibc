@@ -15,6 +15,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The identity test compares both pairs with bclibc, including a start below the altitude limit.
 
 ### Changed
+- **The rounded physical constants are exact (`bclibc` and `tiny_bclibc`; `py_ballisticcalc` mirrors the same values).** The standard gravity
+  `BCLIBC_cGravityImperial` / `TINY_BCLIBC_GRAVITY_IMPERIAL` was the rounded `32.17405` ft/s^2 and is now `9.80665 / 0.3048`
+  (= 32.17404855643044; both g0 and the foot are exact definitions): 4.5e-8 relative smaller. The metre-to-foot factor `BCLIBC_mToFeet` /
+  `TINY_BCLIBC_M_TO_FEET` (the Mach 1 of the atmosphere model) was `3.280839895` and is now `1.0 / 0.3048` (= 3.280839895013123), 4.0e-12 relative
+  larger. Both are one IEEE double division of two exact inputs, so py_ballisticcalc, which spells them the same way, gets the same bits (`tiny_bclibc`
+  evaluates them in double and narrows to `real_t`). The caller-supplied gravity of the engine config (`cGravityConstant`, default `-32.17405` before,
+  now `-9.80665 / 0.3048`), the tests and the messages of `check_gravity()` (still: finite and negative) follow. Effect on results: trajectories,
+  zero angles and maximum ranges move by at most about 9e-7 relative (the maximum range by 8.8e-7, a zero angle by 4.5e-8, the distance, time and
+  velocity of a trajectory row by 3e-8 to 1e-7); quantities near zero (the height at a zero crossing) move by up to 3e-5 ft absolute. `tiny_bclibc`
+  in single precision is unchanged bit for bit (the change is below the float resolution). The pinned values of the tests that depend on them were
+  re-recorded (`zero_close_target`, `zero_downhill`, `zero_ridder_angle`, `single_point_first_step` guards, `test_rk4_coriolis_stage`, the Python
+  reference of `max_range_iterations`); tolerances are unchanged. The cases of `tiny_bclibc`'s `test_continuous_root` were moved to targets whose
+  Ridder exit does not change with the last bits of the gravity. The ICAO and model constants (1.2250 kg/m^3, 288.15 K, the lapse rate, the speed
+  of sound constants, the pressure exponent) are unchanged.
 - **Max-range and zero searches with a cant no longer bracket above the reachable elevation (class C38; `tiny_bclibc` follows).** With a cant the
   elevation `E` that `set_aim` can reach is at most `asin(R)`, `R = hypot(sin L, cos L cos cant)` (30 degrees at cant 60 and a horizontal look).
   The golden-section search of the maximum range bracketed `(0, 90 degrees)`: for a large cant its first probes (34.4 and 55.6 degrees) were both

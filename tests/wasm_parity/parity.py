@@ -122,7 +122,7 @@ def shot_values(method, **kw):
              sight_height_ft=0.15, twist_inch=11.25, temp_c=15.0, pressure_hpa=1013.25, altitude_ft=0.0, humidity=0.5,
              drag_table_size=len(MACH), wind_count=1, look_angle_rad=0.0, barrel_elevation_rad=0.0, barrel_azimuth_rad=0.0,
              cant_angle_rad=0.0, latitude_deg=45.0, azimuth_deg=90.0,
-             config=dict(cStepMultiplier=1.0,cZeroFindingAccuracy=0.000005,cMinimumVelocity=50.0,cMaximumDrop=-15000.0,cMaxIterations=60,cGravityConstant=-32.17405,cMinimumAltitude=-1500.0),
+             config=dict(cStepMultiplier=1.0,cZeroFindingAccuracy=0.000005,cMinimumVelocity=50.0,cMaximumDrop=-15000.0,cMaxIterations=60,cGravityConstant=-9.80665 / 0.3048,cMinimumAltitude=-1500.0),
              method=method)
     v.update(kw); return v
 WIND = dict(velocity_fps=14.7, direction_from_rad=math.pi/2, until_distance_ft=1e8, max_distance_ft=1e8)
@@ -447,7 +447,7 @@ NEW_CASES += [
 ]
 # the zero search under the tight limits of issue #45 (cMaximumDrop = cMinimumAltitude = 0, "stop at muzzle level"): the
 # widened limits, the last-point error and the Newton -> Ridder fallback, on every method, with and without a sight height
-TIGHT = dict(cStepMultiplier=1.0, cZeroFindingAccuracy=0.000005, cMinimumVelocity=50.0, cMaximumDrop=0.0, cGravityConstant=-32.17405,
+TIGHT = dict(cStepMultiplier=1.0, cZeroFindingAccuracy=0.000005, cMinimumVelocity=50.0, cMaximumDrop=0.0, cGravityConstant=-9.80665 / 0.3048,
              cMaxIterations=60, cMinimumAltitude=0.0)
 for mname, m in METHODS.items():
     for sight in (0.0, 2.0 / 12.0):

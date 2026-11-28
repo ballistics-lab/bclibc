@@ -118,7 +118,7 @@ namespace
 
 int main()
 {
-    const double bad[] = {0.0, -0.0, 9.80665, 32.17405, std::nan(""), INFINITY, -INFINITY};
+    const double bad[] = {0.0, -0.0, 9.80665, 9.80665 / 0.3048, std::nan(""), INFINITY, -INFINITY};
     for (double g : bad)
     {
         TINY_BCLIBC_CurvePoint curve[kG7TableSize];
@@ -126,7 +126,7 @@ int main()
         // The config of a built shot is a plain field: both ways in (set before the build, patched after) are checked.
         for (int patched = 0; patched < 2; ++patched)
         {
-            const int brc = make_props(&props, curve, patched ? -32.17405 : g);
+            const int brc = make_props(&props, curve, patched ? -9.80665 / 0.3048 : g);
             CHECK(brc == TINY_BCLIBC_OK || brc == TINY_BCLIBC_ERR_INVALID_ARG, "build rc=%d", brc);
             if (brc != TINY_BCLIBC_OK)
                 continue; // rejected already at the build: also fine

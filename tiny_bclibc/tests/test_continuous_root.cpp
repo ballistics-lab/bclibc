@@ -73,9 +73,13 @@ int main()
     return 0;
 #else
     const Case cases[] = {
-        {"collapse", 3500.0, 0.0, 0.0, 0.05, 1500.0},
-        {"collapse", 3500.0, 10.0, 0.0, 0.05, 800.0},
-        {"tol", 3500.0, -60.0, 0.1, 0.05, 3000.0},
+        // Each case ends on the named exit for every perturbation of the gravity constant between 1e-14 and 1e-6 relative
+        // (19 values, checked when the constant was made exact): a Ridder search of such a low zero is chaotic, and most
+        // neighbouring targets flip between the two exits and the converged exit with the last bits of any constant.
+        {"collapse", 3500.0, 0.0, 0.0, 0.05, 1050.0},
+        {"collapse", 3500.0, 10.0, 0.0, 0.05, 1180.0},
+        {"tol", 3500.0, 10.0, 0.0, 0.05, 1250.0},
+        {"tol", 3500.0, -60.0, 0.1, 0.05, 3500.0},
     };
     for (const Case &c : cases)
     {

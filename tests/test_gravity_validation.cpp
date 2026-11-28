@@ -1,6 +1,6 @@
 // test_gravity_validation.cpp -- a gravity constant that is not a finite negative number is an error, not a loop.
 //
-// The y axis points up, so the gravity constant of the config is negative (-32.17405 ft/s^2 by default). With 0 or a
+// The y axis points up, so the gravity constant of the config is negative (-9.80665 / 0.3048 = -32.17404855643044 ft/s^2 by default). With 0 or a
 // positive value the projectile never falls: no terminator is ever reached and integrate / find_apex / find_max_range /
 // every zero search never returned. The engine entry points now check the value once, up front, and return a value error
 // ("gravity_constant must be negative ...", BCLIBCFFI_ERR_INVALID_ARGUMENT) -- also for NaN and infinity.
@@ -116,7 +116,7 @@ static int run_all(const BCLIBCFFI_Shot &s, BCLIBCFFI_Error errs[5], int32_t rcs
 
 static void test_bad_gravity()
 {
-    const double bad[] = {0.0, -0.0, 9.80665, 32.17405, std::nan(""), INFINITY, -INFINITY};
+    const double bad[] = {0.0, -0.0, 9.80665, 9.80665 / 0.3048, std::nan(""), INFINITY, -INFINITY};
     for (int32_t method : kMethods)
         for (double g : bad)
         {
@@ -139,8 +139,8 @@ static void test_bad_gravity()
 static void test_sane_gravity()
 {
     // Earth and the Moon: the calls work, and the Moon's lower gravity gives the longer flight.
-    const double earth_g = -9.80665 * 3.280839895;
-    const double moon_g = -1.62 * 3.280839895;
+    const double earth_g = -9.80665 / 0.3048;
+    const double moon_g = -1.62 / 0.3048;
     for (int32_t method : kMethods)
     {
         double apex_x[2] = {0.0, 0.0};
