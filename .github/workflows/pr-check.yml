@@ -82,6 +82,32 @@ jobs:
           test -n "$exe"
           "$exe"
 
+  # tiny_bclibc is meant for microcontrollers, where real_t is float (the natmod builds PRECISION=single); the "tests" job above
+  # builds it in double only. The identity build also holds the other five tiny tests, which no job ran before; here ctest runs all
+  # of them in float. Checks that cannot hold in float have a float bound or a skip of their own, with the measured error, in
+  # the test sources (tiny_bclibc/tests/compare.hpp, identity::by_precision).
+  tiny-single:
+    name: tiny_bclibc (single precision, ${{ matrix.os }}, ${{ matrix.build_type }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm]
+        build_type: [Debug, Release]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Build and run the tiny_bclibc tests with real_t = float
+        run: |
+          cmake -S tiny_bclibc -B build/tiny-single -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DTINY_BCLIBC_SINGLE_PRECISION=ON -DTINY_BCLIBC_BUILD_IDENTITY_TEST=ON
+          cmake --build build/tiny-single --config ${{ matrix.build_type }} --parallel
+          ctest --test-dir build/tiny-single -C ${{ matrix.build_type }} --output-on-failure --timeout 600
+
   sanitizers:
     name: ASan + UBSan
     runs-on: ubuntu-latest

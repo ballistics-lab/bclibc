@@ -101,6 +101,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BCLIBC_ZeroCrossingHandler` locates the slant-height crossing with the same solver. New header `bclibc/hermite_step.hpp`.
 
 ### Fixed
+- **The `tiny_bclibc` tests build and run in single precision (`-DTINY_BCLIBC_SINGLE_PRECISION=ON`).** `test_identity` and `test_min_velocity` did
+  not compile with `real_t = float` (19 errors: the double G7 table and the double result variables were passed where `real_t*` is expected; since
+  at least 2addefe), and `test_gravity_validation` and `test_ridder_unconverged` had the same defect but were never compiled in float: the
+  tests that take the headers by include directory did not receive `TINY_BCLIBC_SINGLE_PRECISION` and silently ran in double (now defined for them).
+  Real-valued data is `real_t` now, so one source builds in both precisions. Every bound that cannot hold in float is `identity::by_precision(double, float)`
+  or a relative float bound (`kSingleRelTol = 1e-4`, measured worst 6.4e-5) with the measured error in a comment; the double bounds are unchanged.
+  Float-only expected differences: the angle of a maximum range (flat optimum, ~sqrt of the float error, measured up to 3.0e-3 rad, bound 1e-2), the
+  angle of a very close zero (the float zero search stops at a 1e-3 ft miss, up to 6.9e-4 rad at 0.33 ft), the miss of a Ridder zero at 4921 ft
+  (stops on the 1e-5 rad bracket, 0.0155 ft); `test_ridder_unconverged` case 1 converges inside the lowered cap in float; `test_continuous_root`
+  skips in float (reported as a skip by ctest: the exits are chaotic, 16 of 164 perturbed targets converge). No library code changed; no real
+  float bug was found.
+- **CI builds and tests `tiny_bclibc` in single precision.** A new job, `tiny_bclibc (single precision)`, builds the tiny tests with
+  `TINY_BCLIBC_SINGLE_PRECISION=ON` (Debug and Release, Linux) and runs them with ctest; the identity build of `tiny_bclibc` also registers its tests
+  with CTest from the top-level project (`ctest --test-dir build`).
 - A lofted zero search no longer returns a jump of the error function as a root (class C18). The miss at the target is not
   continuous for a lofted shot near the vertical, and Ridder's method converged on the jump: `find_zero_angle` / `find_zero_point`
   returned an angle "within the angle tolerance" that misses by hundreds of feet or never reaches the target (175 gr G7, 800 m/s,

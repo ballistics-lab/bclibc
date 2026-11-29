@@ -70,6 +70,17 @@ target_link_libraries(my_target PRIVATE tiny_bclibc::shared)  # or tiny_bclibc::
 | `TINY_BCLIBC_INSTALL` | `ON` | Install targets and headers |
 | `TINY_BCLIBC_BUILD_IDENTITY_TEST` | `OFF` | Build bclibc↔tiny_bclibc identity test |
 
+### Tests
+
+`-DTINY_BCLIBC_BUILD_IDENTITY_TEST=ON` builds the six tests of `tests/` (identity against bclibc, min velocity, cant max-range bracket,
+gravity validation, and the two that build against patched copies of the headers) and registers them with CTest:
+`ctest --test-dir <build> --output-on-failure`. They build and run in both precisions; CI runs them in single precision on every
+platform (job "tiny_bclibc (single precision)"). The reference is bclibc in double, so in single precision the comparisons use float
+bounds (`identity::by_precision` in `tests/compare.hpp`, each with its measured error): a relative `1e-4` for trajectory values, the
+height at the stopping point of the zero search (1e-3 ft, hence an angle of 1e-3 ft / distance), and about `1e-2` rad for the angle of a
+maximum range (the range is flat there). `test_continuous_root` skips in single precision (ctest: skipped): the Ridder exits of its cases
+are chaotic in float.
+
 ### Performance tuning macros
 
 These are compiler defines, not CMake options — pass via `-D` flag or CFLAGS:
