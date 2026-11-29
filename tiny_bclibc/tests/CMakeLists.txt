@@ -127,6 +127,12 @@ if(NOT WIN32)
 endif()
 add_test(NAME continuous_root COMMAND test_continuous_root)
 set_tests_properties(continuous_root PROPERTIES TIMEOUT 300)
+# The single-precision build of this test skips (the exits are chaotic in float, see the test): exit code 77 is reported by ctest as
+# skipped (CMake >= 3.16 knows SKIP_RETURN_CODE; with an older one the skip exits 0 and ctest shows a pass).
+if(TINY_BCLIBC_SINGLE_PRECISION AND NOT CMAKE_VERSION VERSION_LESS 3.16)
+    target_compile_definitions(test_continuous_root PRIVATE TINY_TEST_SKIP_CODE=77)
+    set_tests_properties(continuous_root PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 # ── test_gravity_validation ───────────────────────────────────────────────
 # A gravity constant that is not a finite negative number is TINY_BCLIBC_ERR_INVALID_ARG from every entry point, not a loop
@@ -169,6 +175,16 @@ if(NOT WIN32)
 endif()
 add_test(NAME cant_max_range_bracket COMMAND test_cant_max_range_bracket)
 set_tests_properties(cant_max_range_bracket PROPERTIES TIMEOUT 600)
+
+# ── Single precision ───────────────────────────────────────────────────────
+# The targets above that take the tiny_bclibc headers by include directory (the ones that patch a copy of them, or read
+# them directly) do not link tiny_bclibc_headers, which is what carries TINY_BCLIBC_SINGLE_PRECISION: without this they
+# would silently run in double in a single-precision build. test_identity and test_min_velocity get it from the target.
+if(TINY_BCLIBC_SINGLE_PRECISION)
+    foreach(tgt test_ridder_unconverged test_continuous_root test_gravity_validation test_cant_max_range_bracket)
+        target_compile_definitions(${tgt} PRIVATE TINY_BCLIBC_SINGLE_PRECISION)
+    endforeach()
+endif()
 
 message(STATUS "tiny_bclibc identity test configured")
 message(STATUS "  bclibc root : ${BCLIBC_ROOT}")

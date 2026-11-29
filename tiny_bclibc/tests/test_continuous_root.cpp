@@ -21,6 +21,11 @@ extern "C"
 
 #include "fixture.hpp"
 
+#ifndef TINY_TEST_SKIP_CODE
+#define TINY_TEST_SKIP_CODE 0 // set by CMake (77) where ctest understands SKIP_RETURN_CODE
+#endif
+
+#ifndef TINY_BCLIBC_SINGLE_PRECISION // the double-only cases below (the single build skips)
 static int g_failures = 0;
 
 struct Case
@@ -65,12 +70,18 @@ static int run(const Case &c, double *angle)
     *angle = static_cast<double>(a);
     return rc;
 }
+#endif // !TINY_BCLIBC_SINGLE_PRECISION
 
 int main()
 {
 #ifdef TINY_BCLIBC_SINGLE_PRECISION
-    std::puts("SKIP: the cases are chosen for double precision");
-    return 0;
+    // Inherent single-precision limitation, not a bug: the low-zero Ridder search of such a shot is chaotic (see the cases below),
+    // and in float the four chosen targets end on a failing exit only by luck of the last bits: moving each target by 0.01% steps
+    // up to +-0.2% (41 targets per case), 16 of the 164 searches converge instead (checked with the 1e-30 ratio, rc 0), so which
+    // exit a case reaches is not stable across compilers and FMA contraction. The exits cannot be pinned in float; the test
+    // reports a skip (ctest: SKIP_RETURN_CODE, tests/CMakeLists.txt). The real ratio (0.45) is covered in float by test_identity.
+    std::puts("SKIP: the Ridder exits of these cases are chaotic in single precision (16 of 164 perturbed targets converge)");
+    return TINY_TEST_SKIP_CODE;
 #else
     const Case cases[] = {
         // Each case ends on the named exit for every perturbation of the gravity constant between 1e-14 and 1e-6 relative

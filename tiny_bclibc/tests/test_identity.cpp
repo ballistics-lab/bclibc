@@ -200,16 +200,16 @@ namespace
     // tbclibc helpers
     // ═══════════════════════════════════════════════════════════════════════════
 
-    // Flat arrays for G7 table (tbclibc takes const double*)
-    static double g_tb_mach[kG7TableSize];
-    static double g_tb_cd[kG7TableSize];
+    // Flat arrays for G7 table (tbclibc takes const real_t*)
+    static real_t g_tb_mach[kG7TableSize];
+    static real_t g_tb_cd[kG7TableSize];
 
     void init_tb_g7_arrays()
     {
         for (int i = 0; i < kG7TableSize; ++i)
         {
-            g_tb_mach[i] = kG7Table[i].mach;
-            g_tb_cd[i] = kG7Table[i].cd;
+            g_tb_mach[i] = static_cast<real_t>(kG7Table[i].mach);
+            g_tb_cd[i] = static_cast<real_t>(kG7Table[i].cd);
         }
     }
 
@@ -460,7 +460,7 @@ static bool test_g7_basic_zero_angle()
         std::printf("FAIL: tbclibc build failed\n");
         return false;
     }
-    double tb_angle = 0.0;
+    real_t tb_angle = 0;
     int rc = tiny_bclibc_find_zero_angle(&tb_props, ZERO_DIST_FT, &tb_angle);
     if (rc != TINY_BCLIBC_OK)
     {
@@ -508,7 +508,10 @@ static bool test_g7_basic_zero_point()
            identity::compare_scalar("zero_point distance (ft)", bc_result.point.distance_ft,
                                     tb_result.point.distance_ft, 1e-6) &&
            identity::compare_scalar("zero_point slant height (ft)", bc_result.point.slant_height_ft,
-                                    tb_result.point.slant_height_ft, 1e-6) &&
+                                    tb_result.point.slant_height_ft,
+                                    // the zero is a height of the line of sight at 1000 ft: float resolves it to ~1 ulp of the
+                                    // 1000 ft abscissa times the slope (measured 2.6e-5 ft; 1e-4 is the float resolution)
+                                    identity::by_precision(1e-6, 1e-4)) &&
            bc_result.point.flag == tb_result.point.flag;
 }
 
@@ -699,7 +702,7 @@ static bool test_g7_basic_find_max_range()
     TINY_BCLIBC_ShotProps tb_props;
     if (make_tiny_bclibc_shot_props(&tb_props, tb_curve) != TINY_BCLIBC_OK)
         return false;
-    double tb_range = 0.0, tb_angle = 0.0;
+    real_t tb_range = 0, tb_angle = 0;
     int rc = tiny_bclibc_find_max_range(&tb_props, 0.0, 90.0, &tb_range, &tb_angle);
     if (rc != TINY_BCLIBC_OK)
     {
@@ -712,7 +715,10 @@ static bool test_g7_basic_find_max_range()
     return identity::compare_scalar("max_range (ft)", bc_result.value().max_range_ft, tb_range, 1e-6) &&
            // bclibc stops the golden-section search at 1e-6 rad (as the Python reference), tiny_bclibc at 1e-5 (single-precision
            // floats; see "Deliberate differences from bclibc" in tiny_bclibc/README.md): the angles agree to the larger one.
-           identity::compare_scalar("angle_at_max (rad)", bc_result.value().angle_at_max_rad, tb_angle, 1e-5);
+           identity::compare_scalar("angle_at_max (rad)", bc_result.value().angle_at_max_rad, tb_angle,
+                                   // single: the range is flat at its maximum, so a relative float error e of the range moves
+                                   // the optimum by ~sqrt(e): measured 1.3e-3 rad here, up to 3.0e-3 downhill -> 1e-2
+                                   identity::by_precision(1e-5, 1e-2));
 }
 
 static bool test_g7_basic_zero_angle_tight_limits()
@@ -756,7 +762,7 @@ static bool test_g7_basic_zero_angle_tight_limits()
                 return false;
             tb_props.cfg.cMinimumAltitude = limits[i].min_altitude;
             tb_props.cfg.cMaximumDrop = limits[i].max_drop;
-            double tb_angle = 0.0;
+            real_t tb_angle = 0;
             const int rc = tiny_bclibc_find_zero_angle(&tb_props, dist_ft, &tb_angle);
             if (rc != TINY_BCLIBC_OK)
             {
@@ -786,7 +792,9 @@ static bool test_close_target_zero()
     constexpr double APEX_MAX_RAD = 0.0003;
     constexpr double ALLOWED_ERR = 1e-2;
     constexpr double kFt = 3.28084;
-    constexpr double kMissTolFt = 1e-3; // the old angle missed by 2 * sight height >= 0.33 ft
+    // the old angle missed by 2 * sight height >= 0.33 ft. Single precision: the Newton zero stops at a height error of 1e-3 ft
+    // (the float cZeroFindingAccuracy), measured miss up to 8.6e-4 ft -> 2e-3
+    constexpr double kMissTolFt = identity::by_precision(1e-3, 2e-3);
 
     bool ok = true;
     for (const double sight_m : {0.05, 0.1, 0.5})
@@ -811,7 +819,7 @@ static bool test_close_target_zero()
             TINY_BCLIBC_ShotProps tb_props;
             if (make_tiny_bclibc_shot_props(&tb_props, tb_curve, G7_BASIC::BARREL_EL_RAD, sight_ft) != TINY_BCLIBC_OK)
                 return false;
-            double tb_angle = 0.0;
+            real_t tb_angle = 0;
             const int rc = tiny_bclibc_find_zero_angle(&tb_props, dist_ft, &tb_angle);
             if (rc != TINY_BCLIBC_OK)
             {
@@ -826,7 +834,11 @@ static bool test_close_target_zero()
             std::printf("  sight %.2f m, target %.2f m: bclibc %.6f deg (miss %.2e ft), tiny_bclibc %.6f deg (miss %.2e ft)\n",
                         sight_m, target_m, bc_angle * 57.29577951308232,
                         bclibc::has_error(bc_miss) ? 1e9 : bc_miss.value(), tb_angle * 57.29577951308232, tb_miss);
-            ok &= identity::compare_scalar("close target: bclibc vs tiny_bclibc (rad)", bc_angle, tb_angle, 1e-6);
+            ok &= identity::compare_scalar("close target: bclibc vs tiny_bclibc (rad)", bc_angle, tb_angle,
+                                   // single: both stop within a height miss of 1e-3 ft (float cZeroFindingAccuracy) of the
+                                   // line of sight, i.e. within 1e-3 ft / distance in angle: measured up to 6.9e-4 rad at
+                                   // 0.33 ft, 4e-5 rad at 6.6 ft
+                                   identity::by_precision(1e-6, 1e-6 + 2e-3 / dist_ft));
             if (bclibc::has_error(bc_miss) || std::fabs(bc_miss.value()) >= kMissTolFt)
             {
                 std::printf("FAIL: bclibc zero misses the line of sight\n");
@@ -869,7 +881,7 @@ static bool test_downhill_max_range_and_ridder_zero()
             TINY_BCLIBC_ShotProps tb_props;
             if (make_tiny_bclibc_shot_props(&tb_props, tb_curve, G7_BASIC::BARREL_EL_RAD, sight_ft, look) != TINY_BCLIBC_OK)
                 return false;
-            double tb_range = 0.0, tb_angle = 0.0;
+            real_t tb_range = 0, tb_angle = 0;
             if (bclibc::has_error(bc_mr) ||
                 tiny_bclibc_find_max_range(&tb_props, 0.0, 90.0, &tb_range, &tb_angle) != TINY_BCLIBC_OK)
             {
@@ -889,7 +901,7 @@ static bool test_downhill_max_range_and_ridder_zero()
             double scan_max = 0.0;
             for (double a = 1.0; a < 90.0; a += 1.0)
                 scan_max = std::fmax(scan_max, bc_eng.range_for_angle(a * 0.017453292519943295));
-            if (!(bc_range >= scan_max * (1.0 - 1e-6) && bc_range <= scan_max * 1.01 && tb_range >= scan_max * (1.0 - 1e-6) &&
+            if (!(bc_range >= scan_max * (1.0 - 1e-6) && bc_range <= scan_max * 1.01 && tb_range >= scan_max * (1.0 - identity::by_precision(1e-6, 1e-4)) &&
                   tb_range <= scan_max * 1.01))
             {
                 std::printf("FAIL: max range is not the scanned maximum %.1f ft\n", scan_max);
@@ -897,7 +909,8 @@ static bool test_downhill_max_range_and_ridder_zero()
             }
             ok &= identity::compare_scalar("downhill max_range (ft)", bc_range, tb_range, 1e-3);
             // the range is flat at its maximum: the angle is only as good as the golden-section tolerance (1e-5 rad) of each
-            ok &= identity::compare_scalar("downhill angle_at_max (rad)", bc_mr.value().angle_at_max_rad, tb_angle, 1e-4);
+            ok &= identity::compare_scalar("downhill angle_at_max (rad)", bc_mr.value().angle_at_max_rad, tb_angle,
+                                           identity::by_precision(1e-4, 1e-2)); // single: sqrt of the float range error, measured 3.0e-3 rad
 
             // The Ridder path, called directly (tiny_bclibc_find_zero_angle only falls back to it).
             for (const double target_m : {0.9, 2.0, 5.0, 10.0, 50.0, 300.0})
@@ -911,7 +924,7 @@ static bool test_downhill_max_range_and_ridder_zero()
                 TINY_BCLIBC_ShotProps tb_z_props;
                 if (make_tiny_bclibc_shot_props(&tb_z_props, tb_curve, G7_BASIC::BARREL_EL_RAD, sight_ft, look) != TINY_BCLIBC_OK)
                     return false;
-                double tb_z = 0.0;
+                real_t tb_z = 0;
                 const int rc = tiny_bclibc__find_zero_angle_ridders(&tb_z_props, dist_ft, &tb_z);
                 if (bclibc::has_error(bc_z) || rc != TINY_BCLIBC_OK)
                 {
@@ -969,7 +982,7 @@ static bool test_ridder_default_iterations_converge()
         TINY_BCLIBC_ShotProps tb_props;
         if (make_tiny_bclibc_shot_props(&tb_props, tb_curve, G7_BASIC::BARREL_EL_RAD, sight_ft, look) != TINY_BCLIBC_OK)
             return false;
-        double tb_z = 0.0;
+        real_t tb_z = 0;
         const int rc = tiny_bclibc__find_zero_angle_ridders(&tb_props, dist_ft, &tb_z);
         if (bclibc::has_error(bc_z) || rc != TINY_BCLIBC_OK)
         {
@@ -983,7 +996,11 @@ static bool test_ridder_default_iterations_converge()
         const double tb_miss = tiny_bclibc__error_at_distance(&fire, tb_z, dist_ft * std::cos(look), dist_ft * std::sin(look));
         std::printf("  default-iteration Ridder zero look %.0f, sight %.2f m, target %.0f m: bclibc %.5f rad, tiny_bclibc %.5f rad (miss %.5f ft)\n",
                     c.look_deg, c.sight_m, c.target_m, bc_z.value(), tb_z, tb_miss);
-        if (bclibc::has_error(bc_miss) || std::fabs(bc_miss.value()) >= kMissTolFt || std::fabs(tb_miss) >= kMissTolFt)
+        // single precision: the Ridder bracket stops at 1e-5 rad (README, "Deliberate differences"), which is dist * 1e-5 of
+        // height at the target (0.049 ft at 4921 ft); the height tolerance of 1e-3 ft is not reached first there. Measured miss
+        // 0.0155 ft at 4921 ft (3e-6 rad). Double builds exit on the height tolerance and keep kMissTolFt.
+        const double miss_tol = kMissTolFt + identity::by_precision(0.0, 1e-5 * dist_ft);
+        if (bclibc::has_error(bc_miss) || std::fabs(bc_miss.value()) >= kMissTolFt || std::fabs(tb_miss) >= miss_tol)
         {
             std::printf("FAIL: default-iteration Ridder zero misses the target\n");
             ok = false;
@@ -1013,7 +1030,7 @@ static bool test_downhill_no_hang()
         TINY_BCLIBC_ShotProps tb_props;
         if (make_tiny_bclibc_shot_props(&tb_props, tb_curve, G7_BASIC::BARREL_EL_RAD, 0.3281, c.look_deg * 0.017453292519943295) != TINY_BCLIBC_OK)
             return false;
-        double range = -1.0, angle = 0.0;
+        real_t range = -1, angle = 0;
 #ifndef _WIN32
         std::signal(SIGALRM, on_alarm);
         alarm(30);
@@ -1093,7 +1110,7 @@ static bool test_ridder_only_entries()
         if (make_tiny_bclibc_shot_props(&tb_props, tb_curve, G7_BASIC::BARREL_EL_RAD, 0.3281, look) != TINY_BCLIBC_OK)
             return false;
         tb_props.cfg.cMinimumAltitude = c.min_alt_ft;
-        double tb_a = 0.0;
+        real_t tb_a = 0;
         const int rc_a = tiny_bclibc_find_zero_angle_ridder(&tb_props, dist_ft, &tb_a);
         TINY_BCLIBC_ZeroPointResult tb_p;
         const int rc_p = tiny_bclibc_find_zero_point_ridder(&tb_props, dist_ft, &tb_p);
@@ -1118,7 +1135,7 @@ static bool test_ridder_only_entries()
             // the Newton-first entry still answers for a start below the limit (as bclibc zero_angle_with_fallback)
             if (c.min_alt_ft > 0.0)
             {
-                double tb_n = 0.0;
+                real_t tb_n = 0;
                 if (tiny_bclibc_find_zero_angle(&tb_props, dist_ft, &tb_n) != TINY_BCLIBC_OK)
                 {
                     std::printf("FAIL: Newton-first tiny_bclibc_find_zero_angle fails for a start below the limit\n");
@@ -1177,7 +1194,7 @@ static bool test_vacuum_identity()
     ok &= identity::compare_scalar("vacuum apex height bclibc vs tiny (ft)", bc_raw.py, tb_apex.height_ft, 1e-3);
 
     auto bc_mr = bc_eng.find_max_range(0.0, 90.0, 1.5707963267948966 * 0.99);
-    double tb_range = 0.0, tb_angle = 0.0;
+    real_t tb_range = 0, tb_angle = 0;
     const int rc = tiny_bclibc_find_max_range(&tb_props, 0.0, 90.0, &tb_range, &tb_angle);
     if (bclibc::has_error(bc_mr) || rc != TINY_BCLIBC_OK)
     {
@@ -1187,7 +1204,9 @@ static bool test_vacuum_identity()
     ok &= identity::compare_scalar("vacuum max range bclibc vs tiny (ft)", bc_mr.value().max_range_ft, tb_range, 1e-3);
     ok &= identity::compare_scalar("vacuum max range tiny vs v^2/g (ft)", tb_range,
                                    G7_BASIC::MV_FPS * G7_BASIC::MV_FPS / g, 20.0 + G7_BASIC::MV_FPS * G7_BASIC::MV_FPS / g * 1e-5);
-    ok &= identity::compare_scalar("vacuum max range angle (rad)", tb_angle, 0.7853981633974483, 2e-5);
+    ok &= identity::compare_scalar("vacuum max range angle (rad)", tb_angle, 0.7853981633974483,
+                                   // single: the range is flat at 45 degrees (sqrt of the float range error): measured 5.7e-4 rad
+                                   identity::by_precision(2e-5, 1e-2));
     (void)kFt;
 
     // A raw atmosphere with p0 = 0 and a non-zero density ratio is a vacuum at every altitude, also within 30 ft of the
@@ -1208,7 +1227,7 @@ static bool test_vacuum_identity()
     tb_props.cfg.cGravityConstant = std::nan("");
     TINY_BCLIBC_TrajectoryData apex_nan;
     const int rc_nan = tiny_bclibc_find_apex(&tb_props, &apex_nan);
-    double r_nan = 0.0, a_nan = 0.0;
+    real_t r_nan = 0, a_nan = 0;
     const int rc_nan_mr = tiny_bclibc_find_max_range(&tb_props, 0.0, 90.0, &r_nan, &a_nan);
     std::printf("  tiny NaN gravity: find_apex rc %d, find_max_range rc %d (%s)\n", rc_nan, rc_nan_mr, tiny_bclibc_last_error());
     if (rc_nan == TINY_BCLIBC_OK || rc_nan_mr == TINY_BCLIBC_OK) { std::printf("FAIL: tiny NaN gravity not an error\n"); ok = false; }
@@ -1313,10 +1332,13 @@ static bool test_time_rows_before_range_end_identity()
             for (size_t i = 1; i < tb.size(); ++i)
             {
                 const double q = std::fabs(tb[i].distance_ft / range_step - std::floor(tb[i].distance_ft / range_step + 0.5)) * range_step;
-                const bool range_row = q < 1e-6 || std::fabs(tb[i].distance_ft - 3000.0) < 1e-6;
-                const bool time_row = std::fabs(tb[i].time - tb[i - 1].time - time_step) < 1e-9;
+                // single precision: distances up to 3000 ft are resolved to one float ulp (2.4e-4 ft), times up to ~4 s to 4.8e-7 s
+                // per row and the schedule accumulates time_of_last += time_step in float (tiny README, "Deliberate differences")
+                const double dist_tol = identity::by_precision(1e-6, 1e-3), time_tol = identity::by_precision(1e-9, 1e-5);
+                const bool range_row = q < dist_tol || std::fabs(tb[i].distance_ft - 3000.0) < dist_tol;
+                const bool time_row = std::fabs(tb[i].time - tb[i - 1].time - time_step) < time_tol;
                 // no time row is lost: consecutive rows are never further apart than the time step
-                if (tb[i].time - tb[i - 1].time > time_step + 1e-9) { std::printf("FAIL: %s: gap before row %zu exceeds the time step\n", name, i); ok = false; }
+                if (tb[i].time - tb[i - 1].time > time_step + time_tol) { std::printf("FAIL: %s: gap before row %zu exceeds the time step\n", name, i); ok = false; }
                 if (!range_row && !time_row) { std::printf("FAIL: %s: row %zu is neither a time nor a range row\n", name, i); ok = false; }
             }
         }
@@ -1336,7 +1358,10 @@ static bool test_exact_cant_zero()
     constexpr double ALLOWED_ERR = 0.001; // ft
     constexpr double kDegToRad = 0.017453292519943295;
     constexpr double kSightFt = 0.164;
-    constexpr double kMissTolFt = 1e-3;
+    // single precision: the Newton zero stops at a height error of 1e-3 ft (cZeroFindingAccuracy of the float build, see
+    // tiny_bclibc__zero_angle_newton), so the fired miss may reach it and a double-rounded fire angle adds ~4e-7 rad * 3000 ft:
+    // measured 1.7e-3 ft (bclibc shot) -> 5e-3, the bound test_cant_max_range_bracket uses for the same quantity
+    constexpr double kMissTolFt = identity::by_precision(1e-3, 5e-3);
 
     bool ok = true;
     for (const double cant_deg : {10.0, 45.0})
@@ -1361,7 +1386,7 @@ static bool test_exact_cant_zero()
                 if (make_tiny_bclibc_shot_props(&tb_props, tb_curve, look, kSightFt, look,
                                                 G7_BASIC::PRESSURE_HPA, G7_BASIC::LAT_DEG, G7_BASIC::AZ_DEG, cant) != TINY_BCLIBC_OK)
                     return false;
-                double tb_angle = 0.0;
+                real_t tb_angle = 0;
                 const int rc = tiny_bclibc_find_zero_angle(&tb_props, dist_ft, &tb_angle);
                 if (rc != TINY_BCLIBC_OK)
                 {

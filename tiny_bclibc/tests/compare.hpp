@@ -15,6 +15,23 @@ namespace identity
     // Double mode: bclibc (double) vs tbclibc (double) → tight tolerance.
     static constexpr double kAbsTol = 1e-9;
 
+    // Single precision (TINY_BCLIBC_SINGLE_PRECISION, real_t = float): the reference stays bclibc in double, so the two
+    // engines no longer do the same arithmetic. The same source runs in both precisions; every check that cannot hold at
+    // 1e-6 and below in float takes its own float bound through by_precision(double bound, float bound), each justified at the call
+    // site by the measured float error. kSingle is also true for a custom real_t that is a float.
+    static constexpr bool kSingle = sizeof(real_t) == sizeof(float);
+    constexpr double by_precision(double double_bound, double single_bound)
+    {
+        return kSingle ? single_bound : double_bound;
+    }
+
+    // Relative bound added to every trajectory field and every scalar in single precision only. The float unit round-off
+    // is 6e-8; the errors of ~100 adaptive Tsitouras steps, the Hermite row reconstruction and the table interpolation
+    // measured against bclibc's double run are below 2e-5 of the value for the rows and 6.4e-5 for the worst case (the
+    // velocity.y of integrate_at on position.y = 50 ft, whose crossing is located on a float cubic; 3e-5 fails 7 checks,
+    // 6e-5 still fails that one). 1e-4 leaves a factor of 1.6 over that worst case, and is far below what any algorithmic regression would produce.
+    static constexpr double kSingleRelTol = 1e-4;
+
     struct FieldCmp
     {
         const char *name;
@@ -31,6 +48,8 @@ namespace identity
         // fixed-step reference (see compare_trajectories' rel_tol doc comment), where a single
         // absolute tolerance can't cover fields spanning several orders of magnitude at once
         // (e.g. ogw_lb ~100 vs height_ft ~0.02 in the same trajectory).
+        if (kSingle)
+            rel_tol = std::max(rel_tol, kSingleRelTol);
         double bound = tol + rel_tol * std::max(std::fabs(a), std::fabs(b));
         bool ok = (diff <= bound);
         if (!ok || verbose)
@@ -60,7 +79,10 @@ namespace identity
         CMP(windage_ft);
         CMP(windage_angle_rad);
         CMP(slant_distance_ft);
-        CMP(angle_rad);
+        // angle_rad is atan2(vy, vx) of the velocity: where the shot is near its apex vy is a small difference of large terms,
+        // so the float error of the speed (2e-5 of 457 fps, measured, in the Coriolis case) shows as an ABSOLUTE angle error
+        // that the relative bound cannot cover (2.3e-5 rad on -2.6e-3 rad): single adds 1e-4 rad, the measured one times 4.
+        ok &= check_field("angle_rad", bc.angle_rad, tb.angle_rad, tol + (kSingle ? 1e-4 : 0.0), idx, verbose, rel_tol);
         CMP(density_ratio);
         CMP(drag);
         CMP(energy_ft_lb);
@@ -121,7 +143,9 @@ namespace identity
                                double tol = kAbsTol)
     {
         double diff = std::fabs(bc_val - tb_val);
-        bool ok = (diff <= tol);
+        // single precision: the relative float bound (kSingleRelTol) is added; double mode is the plain absolute bound
+        const double bound = kSingle ? tol + kSingleRelTol * std::max(std::fabs(bc_val), std::fabs(tb_val)) : tol;
+        bool ok = (diff <= bound);
         std::printf("  %-30s  bclibc=%.12g  tbclibc=%.12g  diff=%.3e  %s\n",
                     label, bc_val, tb_val, diff, ok ? "PASS" : "FAIL");
         return ok;

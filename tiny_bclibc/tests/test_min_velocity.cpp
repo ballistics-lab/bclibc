@@ -43,8 +43,15 @@ namespace
     constexpr double kRangeTolFt = 0.05;
     constexpr double kAngleTolRad = 1e-5; // as test_identity: the solver tolerance of tiny
     constexpr double kZeroDistFt = 900.0;
+    // Single precision (real_t = float; the reference is bclibc in double). The maximum range is flat in the angle, so a float
+    // relative error e of the range (measured 1.4e-5: 0.2 ft of 14637 ft) moves the optimum by ~sqrt(e): measured 1.3e-3 rad
+    // against 1e-5 in double -> 1e-2. The range itself is compared with a relative 1e-4 (1.6 ft) instead of 0.05 ft.
+    constexpr bool kSingle = sizeof(real_t) == sizeof(float);
+    constexpr double kMaxRangeAngleTolRad = kSingle ? 1e-2 : kAngleTolRad;
+    constexpr double kMaxRangeRelTol = kSingle ? 1e-4 : 0.0;
 
-    double g_mach[kG7TableSize], g_cd[kG7TableSize];
+    double g_mach[kG7TableSize], g_cd[kG7TableSize]; // bclibc takes const double*
+    real_t g_tmach[kG7TableSize], g_tcd[kG7TableSize]; // tiny takes const real_t*
 
     void init_arrays()
     {
@@ -52,6 +59,8 @@ namespace
         {
             g_mach[i] = kG7Table[i].mach;
             g_cd[i] = kG7Table[i].cd;
+            g_tmach[i] = static_cast<real_t>(kG7Table[i].mach);
+            g_tcd[i] = static_cast<real_t>(kG7Table[i].cd);
         }
     }
 
@@ -125,8 +134,8 @@ namespace
         shot.pressure_hpa = G7_BASIC::PRESSURE_HPA;
         shot.altitude_ft = G7_BASIC::ALT_FT;
         shot.humidity = G7_BASIC::HUMIDITY;
-        shot.mach_data = g_mach;
-        shot.cd_data = g_cd;
+        shot.mach_data = g_tmach;
+        shot.cd_data = g_tcd;
         shot.drag_table_size = kG7TableSize;
         shot.look_angle_rad = 0.0;
         shot.barrel_elevation_rad = elevation;
@@ -164,9 +173,9 @@ namespace
         std::printf("  min velocity %.0f fps: max range tiny %.2f ft (%.5f rad), bclibc %.2f ft (%.5f rad)\n",
                     min_velocity, (double)range, (double)angle, bcr.value().max_range_ft, bcr.value().angle_at_max_rad);
         CHECK(rc == TINY_BCLIBC_OK, "find_max_range rc=%d", rc);
-        CHECK(std::fabs(range - bcr.value().max_range_ft) < kRangeTolFt, "range %g vs bclibc %g", (double)range,
+        CHECK(std::fabs(range - bcr.value().max_range_ft) < kRangeTolFt + kMaxRangeRelTol * bcr.value().max_range_ft, "range %g vs bclibc %g", (double)range,
               bcr.value().max_range_ft);
-        CHECK(std::fabs(angle - bcr.value().angle_at_max_rad) < kAngleTolRad, "angle %g vs bclibc %g", (double)angle,
+        CHECK(std::fabs(angle - bcr.value().angle_at_max_rad) < kMaxRangeAngleTolRad, "angle %g vs bclibc %g", (double)angle,
               bcr.value().angle_at_max_rad);
         CHECK(range > 10000.0, "range %g ft is not a real maximum range", (double)range);
         CHECK(same_bytes(props, before), "the caller's props changed (cMinimumVelocity %g)", (double)props.cfg.cMinimumVelocity);

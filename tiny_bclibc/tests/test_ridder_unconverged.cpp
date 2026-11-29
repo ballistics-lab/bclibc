@@ -53,7 +53,8 @@ namespace
     constexpr double kAllowedErr = 1e-2;
     constexpr int kBclibcLowIterations = 1; // bclibc's Ridder loop is capped by cMaxIterations
 
-    double g_mach[kG7TableSize], g_cd[kG7TableSize];
+    double g_mach[kG7TableSize], g_cd[kG7TableSize]; // bclibc takes const double*
+    real_t g_tmach[kG7TableSize], g_tcd[kG7TableSize]; // tiny takes const real_t*
 
     void init_arrays()
     {
@@ -61,6 +62,8 @@ namespace
         {
             g_mach[i] = kG7Table[i].mach;
             g_cd[i] = kG7Table[i].cd;
+            g_tmach[i] = static_cast<real_t>(kG7Table[i].mach);
+            g_tcd[i] = static_cast<real_t>(kG7Table[i].cd);
         }
     }
 
@@ -134,8 +137,8 @@ namespace
         shot.pressure_hpa = G7_BASIC::PRESSURE_HPA;
         shot.altitude_ft = G7_BASIC::ALT_FT;
         shot.humidity = G7_BASIC::HUMIDITY;
-        shot.mach_data = g_mach;
-        shot.cd_data = g_cd;
+        shot.mach_data = g_tmach;
+        shot.cd_data = g_tcd;
         shot.drag_table_size = kG7TableSize;
         shot.look_angle_rad = look;
         shot.barrel_elevation_rad = G7_BASIC::BARREL_EL_RAD;
@@ -153,11 +156,16 @@ namespace
     struct Case
     {
         double look_deg, sight_m, target_m;
+        // Single precision only: the float build's first Ridder bracket already reaches the zero within the cap of 2 (it
+        // converges with a miss of 0.000 ft, measured), so this input does not reach the unconverged exit there. The case
+        // is still run, and must then return a zero that hits (bound as in test_identity) instead of ZERO_FINDING.
+        bool converges_in_single;
     };
     // With the cap of 2 iterations the pre-fix tiny_bclibc answered these with misses of 9.35, 6.78, 13.9, 6.79 and 13.9 ft.
     // (bclibc, whose loop is capped by cMaxIterations, also runs out of iterations at 1 on all of them.)
-    const Case kCases[] = {{0.0, 0.05, 2000.0}, {-10.0, 0.05, 1500.0}, {-10.0, 0.05, 2000.0}, {-10.0, 0.1, 1500.0},
-                           {-10.0, 0.1, 2000.0}};
+    const Case kCases[] = {{0.0, 0.05, 2000.0, true}, {-10.0, 0.05, 1500.0, false}, {-10.0, 0.05, 2000.0, false},
+                           {-10.0, 0.1, 1500.0, false}, {-10.0, 0.1, 2000.0, false}};
+    constexpr bool kSingle = sizeof(real_t) == sizeof(float);
 } // namespace
 
 int main()
@@ -176,7 +184,7 @@ int main()
             std::printf("FAIL: tiny_bclibc build\n");
             return 1;
         }
-        double angle = -123.0;
+        real_t angle = -123.0f;
         const int rc = tiny_bclibc__find_zero_angle_ridders(&props, dist_ft, &angle);
         double miss = std::numeric_limits<double>::quiet_NaN();
         if (rc == TINY_BCLIBC_OK)
@@ -187,10 +195,14 @@ int main()
         std::printf("  look %+.0f deg, sight %.2f m, target %.0f m: tiny_bclibc rc=%d%s", c.look_deg, c.sight_m, c.target_m, rc,
                     rc == TINY_BCLIBC_OK ? "" : " (not converged)");
         if (rc == TINY_BCLIBC_OK)
-            std::printf(", returned angle %.6f rad that misses by %.3f ft", angle, miss);
+            std::printf(", returned angle %.6f rad that misses by %.3f ft", (double)angle, miss);
         std::printf("\n");
-        CHECK(rc == TINY_BCLIBC_ERR_ZERO_FINDING, "tiny_bclibc rc=%d, miss %.3f ft (an unconverged Ridder search must fail)",
-              rc, miss);
+        if (kSingle && c.converges_in_single)
+            CHECK(rc == TINY_BCLIBC_OK && std::fabs(miss) < 0.00656, "single: tiny_bclibc rc=%d, miss %.3f ft (converged within the cap)",
+                  rc, miss);
+        else
+            CHECK(rc == TINY_BCLIBC_ERR_ZERO_FINDING, "tiny_bclibc rc=%d, miss %.3f ft (an unconverged Ridder search must fail)",
+                  rc, miss);
 
         // bclibc on the same input with its Ridder loop cut short fails with a zero-finding error too.
         bclibc::BCLIBC_BaseEngine bc_eng;

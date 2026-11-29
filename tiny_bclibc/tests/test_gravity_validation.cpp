@@ -34,14 +34,14 @@ static int g_failures = 0;
 namespace
 {
     constexpr double kFtPerM = 3.28084;
-    double g_mach[kG7TableSize], g_cd[kG7TableSize];
+    real_t g_mach[kG7TableSize], g_cd[kG7TableSize]; // tiny takes const real_t*
 
     int make_props(TINY_BCLIBC_ShotProps *out, TINY_BCLIBC_CurvePoint *curve, double gravity)
     {
         for (int i = 0; i < kG7TableSize; ++i)
         {
-            g_mach[i] = kG7Table[i].mach;
-            g_cd[i] = kG7Table[i].cd;
+            g_mach[i] = static_cast<real_t>(kG7Table[i].mach);
+            g_cd[i] = static_cast<real_t>(kG7Table[i].cd);
         }
         TINY_BCLIBC_Config cfg = TINY_BCLIBC_Config_default();
         cfg.cGravityConstant = static_cast<real_t>(gravity);
