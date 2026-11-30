@@ -79,7 +79,7 @@ platform (job "tiny_bclibc (single precision)"). The reference is bclibc in doub
 bounds (`identity::by_precision` in `tests/compare.hpp`, each with its measured error): a relative `1e-4` for trajectory values, the
 height at the stopping point of the zero search (1e-3 ft, hence an angle of 1e-3 ft / distance), and about `1e-2` rad for the angle of a
 maximum range (the range is flat there). `test_continuous_root` skips in single precision (ctest: skipped): the Ridder exits of its cases
-are chaotic in float.
+are chaotic in float. `ridder_unconverged` (iteration cap lowered to 2) is chaotic in float as well: a float search can land within acc of the zero by luck, so which cases exit unconverged depends on the compiler and on FMA contraction. In float it runs each case at seven target-distance perturbations and requires, for every outcome, either OK with a hit (`|miss| < 6.56e-3` ft) or `TINY_BCLIBC_ERR_ZERO_FINDING` with the text "not converged" and the angle untouched, and at least one unconverged exit per case; double stays strict.
 
 ### Performance tuning macros
 

@@ -156,16 +156,75 @@ namespace
     struct Case
     {
         double look_deg, sight_m, target_m;
-        // Single precision only: the float build's first Ridder bracket already reaches the zero within the cap of 2 (it
-        // converges with a miss of 0.000 ft, measured), so this input does not reach the unconverged exit there. The case
-        // is still run, and must then return a zero that hits (bound as in test_identity) instead of ZERO_FINDING.
-        bool converges_in_single;
     };
     // With the cap of 2 iterations the pre-fix tiny_bclibc answered these with misses of 9.35, 6.78, 13.9, 6.79 and 13.9 ft.
     // (bclibc, whose loop is capped by cMaxIterations, also runs out of iterations at 1 on all of them.)
-    const Case kCases[] = {{0.0, 0.05, 2000.0, true}, {-10.0, 0.05, 1500.0, false}, {-10.0, 0.05, 2000.0, false},
-                           {-10.0, 0.1, 1500.0, false}, {-10.0, 0.1, 2000.0, false}};
+    const Case kCases[] = {{0.0, 0.05, 2000.0}, {-10.0, 0.05, 1500.0}, {-10.0, 0.05, 2000.0}, {-10.0, 0.1, 1500.0}, {-10.0, 0.1, 2000.0}};
+
+    // Single precision only. The float search is chaotic: its first bracket or its first interpolation can land within acc (1e-3 ft)
+    // of the zero by luck, and then it returns OK within the cap of 2 instead of running out of iterations. Whether it does depends
+    // on the rounding of the build (x86-64 gcc -O2 answers OK for look 0 / 2000 m, clang -O3 -mfma and the Ubuntu CI gcc answer
+    // ZERO_FINDING), and a scan of the target distance and of the muzzle velocity by 1e-6 .. 1e-2 relative flips the outcome of every
+    // case at random, so no input is "converged" or "unconverged" by design. The float test therefore runs each case at these
+    // relative perturbations of the target distance and asserts what must hold for every outcome (see check_single), plus that the
+    // unconverged exit is reached at least once per case.
+    const double kSinglePerturbations[] = {0.0, 1e-6, -1e-6, 1e-4, -1e-4, 1e-3, -1e-3};
+    constexpr double kSingleMissBound = 0.00656; // ft, as in test_identity (acc 1e-3 ft plus float rounding of the integration)
+    constexpr const char *kNotConvergedMsg = "tiny_bclibc_find_zero_angle: not converged";
     constexpr bool kSingle = sizeof(real_t) == sizeof(float);
+} // namespace
+
+namespace
+{
+    struct Run
+    {
+        int rc;
+        real_t angle;
+        double miss;
+        bool message_ok; // last_error text of a failure
+    };
+
+    Run run_tiny(const Case &c, double dist_scale)
+    {
+        const double look = c.look_deg * kDeg;
+        const double sight_ft = c.sight_m * kFt;
+        const double dist_ft = c.target_m * kFt * dist_scale;
+
+        TINY_BCLIBC_CurvePoint curve[kG7TableSize];
+        TINY_BCLIBC_ShotProps props;
+        if (make_tiny_props(&props, curve, sight_ft, look) != TINY_BCLIBC_OK)
+        {
+            std::printf("FAIL: tiny_bclibc build\n");
+            std::exit(1);
+        }
+        Run r;
+        r.angle = -123.0f;
+        r.rc = tiny_bclibc__find_zero_angle_ridders(&props, dist_ft, &r.angle);
+        r.miss = std::numeric_limits<double>::quiet_NaN();
+        r.message_ok = false;
+        if (r.rc == TINY_BCLIBC_OK)
+        {
+            TINY_BCLIBC_ShotProps fire = props;
+            r.miss = tiny_bclibc__error_at_distance(&fire, r.angle, dist_ft * std::cos(look), dist_ft * std::sin(look));
+        }
+        else
+            r.message_ok = std::strstr(tiny_bclibc_last_error(), kNotConvergedMsg) != nullptr;
+        return r;
+    }
+
+    // Invariants of every outcome: OK is a zero that hits (a finite angle and a finite miss within the float bound); anything else
+    // is the documented ZERO_FINDING failure with the "not converged" text and no angle written (never a silent wrong angle).
+    void check_single(const Case &c, double scale, const Run &r)
+    {
+        if (r.rc == TINY_BCLIBC_OK)
+            CHECK(std::isfinite((double)r.angle) && std::isfinite(r.miss) && std::fabs(r.miss) < kSingleMissBound,
+                  "single, look %+.0f sight %.2f target %.0f x%.6f: rc=OK with angle %g and miss %.4f ft (OK must hit)", c.look_deg,
+                  c.sight_m, c.target_m, scale, (double)r.angle, r.miss);
+        else
+            CHECK(r.rc == TINY_BCLIBC_ERR_ZERO_FINDING && r.message_ok && r.angle == -123.0f,
+                  "single, look %+.0f sight %.2f target %.0f x%.6f: rc=%d (%s), angle %g (must be ZERO_FINDING, '%s', angle untouched)",
+                  c.look_deg, c.sight_m, c.target_m, scale, r.rc, tiny_bclibc_last_error(), (double)r.angle, kNotConvergedMsg);
+    }
 } // namespace
 
 int main()
@@ -177,32 +236,32 @@ int main()
         const double sight_ft = c.sight_m * kFt;
         const double dist_ft = c.target_m * kFt;
 
-        TINY_BCLIBC_CurvePoint curve[kG7TableSize];
-        TINY_BCLIBC_ShotProps props;
-        if (make_tiny_props(&props, curve, sight_ft, look) != TINY_BCLIBC_OK)
-        {
-            std::printf("FAIL: tiny_bclibc build\n");
-            return 1;
-        }
-        real_t angle = -123.0f;
-        const int rc = tiny_bclibc__find_zero_angle_ridders(&props, dist_ft, &angle);
-        double miss = std::numeric_limits<double>::quiet_NaN();
-        if (rc == TINY_BCLIBC_OK)
-        {
-            TINY_BCLIBC_ShotProps fire = props;
-            miss = tiny_bclibc__error_at_distance(&fire, angle, dist_ft * std::cos(look), dist_ft * std::sin(look));
-        }
-        std::printf("  look %+.0f deg, sight %.2f m, target %.0f m: tiny_bclibc rc=%d%s", c.look_deg, c.sight_m, c.target_m, rc,
-                    rc == TINY_BCLIBC_OK ? "" : " (not converged)");
-        if (rc == TINY_BCLIBC_OK)
-            std::printf(", returned angle %.6f rad that misses by %.3f ft", (double)angle, miss);
+        const Run r = run_tiny(c, 1.0);
+        std::printf("  look %+.0f deg, sight %.2f m, target %.0f m: tiny_bclibc rc=%d%s", c.look_deg, c.sight_m, c.target_m, r.rc,
+                    r.rc == TINY_BCLIBC_OK ? "" : " (not converged)");
+        if (r.rc == TINY_BCLIBC_OK)
+            std::printf(", returned angle %.6f rad that misses by %.3f ft", (double)r.angle, r.miss);
         std::printf("\n");
-        if (kSingle && c.converges_in_single)
-            CHECK(rc == TINY_BCLIBC_OK && std::fabs(miss) < 0.00656, "single: tiny_bclibc rc=%d, miss %.3f ft (converged within the cap)",
-                  rc, miss);
+        if (!kSingle)
+        {
+            // Double: strict, the search must run out of iterations on every case.
+            CHECK(r.rc == TINY_BCLIBC_ERR_ZERO_FINDING, "tiny_bclibc rc=%d, miss %.3f ft (an unconverged Ridder search must fail)", r.rc,
+                  r.miss);
+        }
         else
-            CHECK(rc == TINY_BCLIBC_ERR_ZERO_FINDING, "tiny_bclibc rc=%d, miss %.3f ft (an unconverged Ridder search must fail)",
-                  rc, miss);
+        {
+            int unconverged = 0, total = 0;
+            for (const double d : kSinglePerturbations)
+            {
+                const double scale = 1.0 + d;
+                const Run rp = (d == 0.0) ? r : run_tiny(c, scale);
+                check_single(c, scale, rp);
+                unconverged += rp.rc != TINY_BCLIBC_OK;
+                ++total;
+            }
+            std::printf("    single: %d of %d target-distance perturbations ended unconverged\n", unconverged, total);
+            CHECK(unconverged >= 1, "single: none of %d perturbations of the case reached the unconverged exit", total);
+        }
 
         // bclibc on the same input with its Ridder loop cut short fails with a zero-finding error too.
         bclibc::BCLIBC_BaseEngine bc_eng;
