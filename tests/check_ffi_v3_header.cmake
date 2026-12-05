@@ -1,7 +1,7 @@
 # Header text checks of the ABI v3 contract (plan 1.1, 1.3, 1.5; roadmap phase 2). Run as a ctest:
 #   cmake -DHEADER=<path to bclibc_ffi.h> -P tests/check_ffi_v3_header.cmake
 #
-# RED UNTIL THE v3 HEADER LANDS. What a compiler cannot see is checked on the text:
+# What a compiler cannot see is checked on the text:
 #   - the v3 section is delimited by the comment markers  BCLIBCFFI_V3_BEGIN  and  BCLIBCFFI_V3_END  (phase 2 keeps the
 #     v2 declarations in the same header; in phase 5 the markers stay around what is then the whole API);
 #   - no ERR_GENERIC anywhere in the v3 section (the status 5 is reserved, plan 1.3), not even in a comment: the CI
@@ -102,6 +102,12 @@ foreach(_e BCLIBCFFI_Status BCLIBCFFI_TrajFlag BCLIBCFFI_TerminationReason BCLIB
         string(APPEND _errors "enum type used as a member or parameter type (must be int32_t): ${_e}\n")
     endif()
 endforeach()
+
+# 5. The include-order guard against the v2 header (while both exist).
+string(FIND "${_text}" "#ifdef BCLIBC_FFI_H" _guard)
+if(_guard EQUAL -1)
+    string(APPEND _errors "missing the '#ifdef BCLIBC_FFI_H' / #error guard against the v2 header\n")
+endif()
 
 if(_errors)
     message(FATAL_ERROR "ABI v3 header text check failed for ${HEADER}:\n${_errors}")

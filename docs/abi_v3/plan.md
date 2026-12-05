@@ -99,7 +99,7 @@ convention for every step query, the tiny single-precision job and entry points,
 ### 1.1 General rules
 
 - **Header and compile mode.**
-  - The header is `include/bclibc/ffi/bclibc_ffi.h`. It is C99: `stdint.h` only, no `stddef.h` types in signatures.
+  - The header is `include/bclibc/ffi/bclibc_ffi.h` (phases 2 to 4: `bclibc_ffi_v3.h` next to the v2 header, see 1.4). It is C99: `stdint.h` only, no `stddef.h` types in signatures.
   - `BCLIBC_API` and `BCLIBC_FFI_PARSE_ONLY` work as today (hdr.h:1-30 [V]).
 - **No C++ type crosses the ABI.** Every scalar in a struct or signature is one of `double`, `int32_t`, `char[]`, a pointer, or an opaque handle.
 - **Enum types appear only as `typedef enum` value lists.** Members and parameters that carry them are `int32_t`, because enum size is implementation-defined for ctypes, ffigen and wasm.
@@ -258,7 +258,7 @@ typedef enum BCLIBCFFI_IntegrationMethod {
 | | `cGravityConstant` | double | 40 | ft/s² |
 | | `cMinimumAltitude` | double | 48 | ft |
 | **Wind** (32 B) | `velocity_fps`, `direction_from_rad`, `until_distance_ft`, `max_distance_ft` | double | 0, 8, 16, 24 | as v2 |
-| **Shot** (176 B on 64-bit, 168 B on wasm32, 164 B on i386) | `bc` | double | 0 | |
+| **Shot** (176 B on 64-bit, 168 B on wasm32, ARM32 and MSVC x86 (4 B tail padding), 164 B on SysV i386 only) | `bc` | double | 0 | |
 | | `weight_grain` | double | 8 | |
 | | `diameter_inch` | double | 16 | |
 | | `length_inch` | double | 24 | |
@@ -275,7 +275,7 @@ typedef enum BCLIBCFFI_IntegrationMethod {
 | | `cant_angle_rad` | double | 112 | `!= 0` selects the exact canted frame (C37) in every search op [r2] |
 | | `latitude_deg` | double | 120 | NaN = none (needs a finite-math build, 1.1) |
 | | `azimuth_deg` | double | 128 | NaN = none (ditto) |
-| | **`calc_step`** | double | 136 | s for RK4, Verlet and the adaptive methods; **ft for Euler** (a distance step, the time step is `calc_step / speed`, speed clamped to >= 1 ft/s: euler.cpp:20-25, :167). `> 0` is used as is; `<= 0` or NaN means the method default (§1.5) [phase 2, V] |
+| | **`calc_step`** | double | 136 | s for RK4, Verlet and the adaptive methods; **ft for Euler** (a distance step, the time step is `calc_step / speed`, where speed is the air-relative speed `|v - wind|` (not the ground speed), clamped to >= 1 ft/s: euler.cpp:20-25, :167). `init_zero_calculation`'s close-shot cutoff compares a distance with `max(|sight height|, calc_step)` (engine.cpp:509-510), a feet/seconds unit mix for the non-Euler methods). `> 0` is used as is; `<= 0` or NaN means the method default (§1.5) [phase 2, V] |
 | | `drag_table_size` | int32 | 144 | |
 | | `wind_count` | int32 | 148 | |
 | | `mach_data` | `const double*` | 152 | borrowed for the duration of `set_shot` only |
@@ -305,7 +305,7 @@ Notes on the table:
   - pointers come last;
   - the member names stay those of v2 and of `BCLIBC_Shot`, so a reader can map them one to one.
   - [phase 2, V] there is no `stability_coefficient` member: the old exts also passed 0 (`bind.pyx` `shot.stability_coefficient = 0.0`, as v2 `bclibc_ffi.cpp` does) and the core computes the Miller coefficient in the `BCLIBC_ShotProps` constructor (`update_stability_coefficient`, base_types.cpp:136), so `set_shot` computing it is the old per-call behaviour.
-  - [phase 2] While v2 exists, the v3 declarations are in `include/bclibc/ffi/bclibc_ffi_v3.h` (the two headers declare the same type names and cannot meet in one translation unit; the v3 header refuses to follow the v2 one). Four exported names collide with v2 and are incompatible (`get_layout`, `base_traj_interpolate`, `interpolate_2pt`, `interpolate_trajectory_data`: a different `Error` layout, a different layout table); the v3 header maps them onto `BCLIBCFFI_v3_*` with macros that phase 5 deletes together with v2. The other six same-named functions (`get_version`, `get_correction`, `calculate_energy`, `calculate_ogw`, `hermite`, `interpolate_3pt`) are scalar-only with identical semantics: one definition serves both ABIs.
+  - [phase 2] While v2 exists, the v3 declarations are in `include/bclibc/ffi/bclibc_ffi_v3.h` (the two headers declare the same type names and cannot meet in one translation unit; the v3 header refuses to follow the v2 one). Four exported names collide with v2 and are incompatible (`get_layout`, `base_traj_interpolate`, `interpolate_2pt`, `interpolate_trajectory_data`: a different `Error` layout, a different layout table); the v3 header maps them onto `BCLIBCFFI_v3_*` with macros that phase 5 deletes together with v2. Limits of the macros: they do not touch strings, so a `dlsym`/ctypes/wasm-export lookup of the four final names binds to the v2 function (a different `Error` layout); the layout test links the prefixed names; a binding generator that preprocesses emits `BCLIBCFFI_v3_*` names, which change again in phase 5. The v2 header carries an `#ifdef BCLIBC_FFI_V3_H` / `#error` so either include order gives the intended message. Phase 5 steps: the six shared scalar functions below are defined in `bclibc_ffi.cpp` (v2) and must move to the v3 translation unit, and the four colliders' v3 definitions must be defined under their final names. The other six same-named functions (`get_version`, `get_correction`, `calculate_energy`, `calculate_ogw`, `hermite`, `interpolate_3pt`) are scalar-only with identical semantics: one definition serves both ABIs.
 
 **Aim, cant and the search ops [r2]** (core C37, `set_aim`; engine.cpp:317-339 [V57]; gap-audit G1/section 1). These are behaviour notes for the descriptor docs, no symbol:
 - `BCLIBC_BaseEngine::set_aim(E)` and the member `aim_elevation` are internal to C++ (engine.hpp:122); the FFI never calls them and v3 exports nothing for them.
@@ -367,7 +367,11 @@ BCLIBC_API int32_t BCLIBCFFI_engine_set_shot(BCLIBCFFI_Engine *eng, const BCLIBC
        base(method) * eng.config.cStepMultiplier, base = RK4/CK/DP/TS 0.0025, VERLET 0.001, EULER 0.5 (ffi.cpp:171-198 [V]);
        the default needs set_config first (ERR_LOGIC otherwise). On failure the previous shot is kept (OLD assigned
        _this.shot only on success, bind.pyx:235-238). Errors: the kinds of to_shot_props (drag table < 2 points ->
-       INVALID_ARGUMENT). */
+       INVALID_ARGUMENT).
+       [phase 2 review] Shot input contract, checked by set_shot BEFORE the core is called (base_types.cpp:532-533 reads
+       mach_data/cd_data for drag_table_size elements and :524 silently ignores a bad winds/wind_count, so the core is UB or
+       silent otherwise): drag_table_size < 2, NULL mach_data or cd_data, wind_count < 0, or NULL winds with wind_count > 0
+       give ERR_INVALID_ARGUMENT, and the previous shot is kept. */
 BCLIBC_API int32_t BCLIBCFFI_engine_set_tolerances(BCLIBCFFI_Engine *eng, double rtol, double atol, BCLIBCFFI_Error *err);
     /* adaptive only (else ERR_INVALID_ARGUMENT); rtol first then atol, each with the core's validation and kind
        (cash_karp.hpp:192-204 [V]). The integrator stores atomics (cash_karp.hpp:207-210 [V]). */

@@ -63,8 +63,7 @@ target_compile_features(bclibc_test_ffi_fixed_stats PRIVATE cxx_std_17)
 add_test(NAME bclibc_test_ffi_fixed_stats COMMAND bclibc_test_ffi_fixed_stats)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# ABI v3 header contract (roadmap phase 2, plan 4.3). Written BEFORE the v3 header: these targets do not compile, and the
-# header-text test fails, until include/bclibc/ffi/bclibc_ffi.h carries the v3 section. That is expected (red first).
+# ABI v3 header contract (roadmap phase 2, plan 4.3): the tests below check include/bclibc/ffi/bclibc_ffi_v3.h.
 #
 #   BCLIBCFFI_TEST_HEADER  the header the v3 tests include (one place to change if the v3 declarations move)
 #   test_ffi_layout.c      pure C99, -Wall -Wextra -pedantic -Werror: every offset, size, member type and enum value of

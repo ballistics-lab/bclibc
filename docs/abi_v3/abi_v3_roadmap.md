@@ -35,6 +35,7 @@ Work stays in that branch (user decision 2026-11-25); the ABI diff is the range 
 ## Phase 3. Engine lifecycle, state, operations in the ffi layer (BC3, BC4)
 - Goal: `create/destroy/set_method/set_config/set_shot/set_tolerances/getters/step_stats/trajectory_data_from_base` and the 12 operations, each a one-to-one call of the core method, with the interception payload, `has_point`, and X5 pinned.
 - Files: `src/ffi/bclibc_ffi.cpp` (reusing `initEngineFromShot`, `toC`, `setEngineError`), `tests/test_ffi_engine.cpp`, `tests/test_ffi_errors.cpp`.
+- Phase 2 review items for this phase: `set_shot` validates the shot before the core (drag_table_size < 2, NULL mach_data/cd_data, wind_count < 0, NULL winds with wind_count > 0 give `BCLIBCFFI_ERR_INVALID_ARGUMENT`; core base_types.cpp:532-533 and :524 are UB/silent otherwise) with a test per case; `static_assert`s tying every enum constant of the header to the core enum (BaseTrajInterpKey, TrajectoryInterpKey, methods, TerminationReason, TrajFlag); `engine_range_for_angle` is `range_for_angle_checked`; wasm bare build: a phase 3 task (decide and build the bare target on v3; the wasm build is not changed before).
 - Gate: oracle test **bit-equal** to the hand-written C++ path for all operations and 6 methods (results, errors, payloads, `integration_step_count`), including the documented aim clobbering (Q5) and verbatim messages (Q3); the new core-behaviour cases (gravity, vacuum, cant, C38, C18, ZeroFinding text); G-bit on the still-present v2 API; G-ctest.
 - Agent: implementer, large (4-5 days; one implementer, because all PRs touch the same two files); test-writer one step ahead; reviewer per step.
 - Risk: **medium**: bit equality is checkable but wide (12 ops x 6 methods x cant); the hazards are error-path and payload ownership, and the engine-owned records buffer lifetime.
@@ -42,18 +43,19 @@ Work stays in that branch (user decision 2026-11-25); the ABI diff is the range 
 ## Phase 4. Dense TrajSeq, span functions, stateless helpers (BC1 + start of BC5)
 - Goal: `traj_seq_*`, span free functions (X6: no dense copy), stateless helpers with the new codes.
 - Core change (class c, no behaviour change): move the bodies of `get_at`, `get_at_slant_height`, `interpolate_at`, `try_get_exact` into free functions that call the **Hermite** path (PCHIP only as fallback); add `BaseTrajSeq::data()`.
-- Gate: free functions bit-equal to the members at the same commit; golden recorded at 57bc92f bit-equal; Hermite cases (inside a step, at a step end, no bracketing step); the existing ctest set; `check_no_exceptions.sh`; G-bit; G-ctest.
+- Gate: a `BCLIBC_FFI_PARSE_ONLY` header test (the v3 header parses with the macro defined, from C and C++); free functions bit-equal to the members at the same commit; golden recorded at 57bc92f bit-equal; Hermite cases (inside a step, at a step end, no bracketing step); the existing ctest set; `check_no_exceptions.sh`; G-bit; G-ctest.
 - Agent: implementer, medium. Risk: **medium**: moving the pre-58c3172 3-point body would silently change results; the bit test against the members is the guard.
 
 ## Phase 5. Remove v2 symbols and the ShotProps family (rest of BC5); 5b tiny TB1
 - Goal: delete every v2 function and struct, `ERR_GENERIC`, the ShotProps family; symbol count exactly 45; rewrite `wasm_parity`; fold `test_ffi_adaptive`, `test_ffi_fixed_stats`, `test_zero_limits` into v3 tests.
+- SOVERSION stays `.so.2` until this phase (v2 removed), then it is bumped. The six shared scalar functions (`get_version`, `get_correction`, `calculate_energy`, `calculate_ogw`, `hermite`, `interpolate_3pt`) are defined in the v2 `bclibc_ffi.cpp` and must move to the v3 unit; the four colliders (`get_layout`, `base_traj_interpolate`, `interpolate_2pt`, `interpolate_trajectory_data`) are defined with their final names and the `BCLIBCFFI_V3_COEXIST` macros go; bindings generated from the prefixed names are regenerated.
 - Gate: `grep ERR_GENERIC src include` empty; projection check (every core result/error member read by the FFI); full ctest + sanitizers; `wasm-bare.yml` [toolchain not available here: not verified]. G-bit no longer applies (old API gone): from here the proof is G-parity through the oracle and phase 7.
 - 5b (tiny, only the spec-needed behaviour fix): TB1 makes `tiny_bclibc_find_zero_point` and `_ridder` fail on the fast paths. Gate: tiny `test_identity` normal, float and ASan; otherwise G-tiny unchanged.
 - Agent: implementer, medium; reviewer. Risk: **high** for the outward effect: removal is breaking for all consumers and is the point of no return for the v2 API in this branch; technically low once phases 3-4 pass.
 
 ## Phase 6. C ABI tests, Windows/MSVC portability
 - Goal: the ABI usable from a pure C99 consumer and from MSVC; leak checks.
-- Do: `test_ffi_layout.c` on all CI targets (x86_64, aarch64, Windows, win-arm); `BCLIBC_FFI_EXPORT` and `bclibc_ffi_dll_for_tests` list updated; ctest TIMEOUT headroom; valgrind step for `test_ffi_engine`; create/destroy leak loops under ASan/LSan; the two C++ tests that took over the harness assertions (per-Mach C_d, atmosphere density, `mach_len == curve_len + 1`).
+- Do: a compile-fail test for the v2/v3 `#error` include-order guards (both orders); `test_ffi_layout.c` on all CI targets (x86_64, aarch64, Windows, win-arm); `BCLIBC_FFI_EXPORT` and `bclibc_ffi_dll_for_tests` list updated; ctest TIMEOUT headroom; valgrind step for `test_ffi_engine`; create/destroy leak loops under ASan/LSan; the two C++ tests that took over the harness assertions (per-Mach C_d, atmosphere density, `mach_len == curve_len + 1`).
 - Gate: G-ctest on every runner of `pr-check.yml`; layout offsets equal on all targets. Windows result is only visible on CI: **not verifiable locally**.
 - Agent: test-writer + implementer, medium. Risk: **medium**: Windows/ARM cannot be run here; DLL-copy races and the 90 min job timeout (R10).
 
@@ -65,7 +67,7 @@ Work stays in that branch (user decision 2026-11-25); the ABI diff is the range 
 - Agent: implementer, large (4-6 days) + test-writer + independent reviewer. Risk: **high**: the speed gate (R2), the 25000-call memory tests, and the py base branch is open (PR #390 line vs `origin/master`, plan 10 item 3: ask the user first).
 
 ## Phase 8. CI changes
-- Goal: gates run on every PR. bclibc: projection check, no-GENERIC grep, layout freshness, valgrind step, ctest TIMEOUTs, v3 tests in the Windows dll list. py: path filters (`"bclibc"` for the gitlink in exts/tiny/coverage workflows), wheel cache key including the bclibc SHA, generated-bindings stamp test, guard-table keys (S6).
+- Goal: gates run on every PR; a cross-target CI job (wasm32, ARM32/i386 or an equivalent size check, MSVC x86) that builds the layout test, since `BCLIBCFFI_Shot` is 176/168/164 bytes by target. bclibc: projection check, no-GENERIC grep, layout freshness, valgrind step, ctest TIMEOUTs, v3 tests in the Windows dll list. py: path filters (`"bclibc"` for the gitlink in exts/tiny/coverage workflows), wheel cache key including the bclibc SHA, generated-bindings stamp test, guard-table keys (S6).
 - Gate: CI green on the PR branches (about 40 min for py wheels, 45-65 min for bclibc sanitizers [from the task statement]); tiny jobs unaffected.
 - Agent: implementer, small-medium. Risk: **medium**: long CI cycles; only outward-facing once pushed.
 

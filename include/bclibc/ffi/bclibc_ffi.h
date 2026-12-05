@@ -11,6 +11,10 @@
 #ifndef BCLIBC_FFI_H
 #define BCLIBC_FFI_H
 
+#ifdef BCLIBC_FFI_V3_H
+#error "bclibc_ffi.h (v2) and bclibc_ffi_v3.h declare the same type names with different layouts: include one of them per translation unit"
+#endif
+
 #include <stdint.h>
 #include <stddef.h>
 

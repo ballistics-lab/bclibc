@@ -15,11 +15,13 @@
  *  - Enums are `typedef enum` value lists only. Every member and every parameter that carries one is an `int32_t`,
  *    because the size of an enum is implementation-defined for ctypes, ffigen and wasm.
  *  - Counts and indices are `int32_t`, never 64-bit or `size_t` types (a 64-bit parameter becomes BigInt in JS).
- *  - Layout: every struct is padded by hand with `int32_t reserved*` members, so the compiler inserts no padding. In
- *    every struct the doubles come first, then the `int32_t` members, then the pointers. Offsets are therefore the same
- *    on x86_64, aarch64, i386 (where a double inside a struct is aligned to 4), and wasm32. Only the offsets of pointer
- *    members and the size of a struct that holds pointers depend on the pointer size (`BCLIBCFFI_Shot`: 176 bytes with
- *    8-byte pointers, 168 on wasm32, 164 on i386). `BCLIBCFFI_get_layout` reports what this build has.
+ *  - Layout: every struct is padded by hand with `int32_t reserved*` members, so no padding is inserted between or
+ *    before members. In every struct the doubles come first, then the `int32_t` members, then the pointers. Offsets are
+ *    therefore the same on x86_64, aarch64, i386 (where a double inside a struct is aligned to 4), and wasm32. Only the
+ *    offsets of pointer members and the size of a struct that holds pointers depend on the pointer size and on the
+ *    alignment of double (`BCLIBCFFI_Shot`: 176 bytes with 8-byte pointers; 168 on wasm32, ARM32 and MSVC x86, where
+ *    the compiler adds 4 bytes of TAIL padding after the 4-byte `winds` pointer because double is 8-aligned; 164 on
+ *    SysV i386 only, where double is 4-aligned in a struct). `BCLIBCFFI_get_layout` reports what this build has.
  *  - Status codes: every fallible function returns an `int32_t` status, the same value as `err->code`. `err` may be
  *    NULL; only the return value then reports the failure. Every other pointer parameter is non-NULL unless it is
  *    marked nullable; a NULL one gives BCLIBCFFI_ERR_INVALID_ARGUMENT with the message "<function>: NULL argument".
@@ -99,7 +101,13 @@ extern "C"
      * names as v3 with incompatible meanings or struct layouts (a different `BCLIBCFFI_Error`, a different layout
      * table). While both ABIs live in one library, the v3 definitions of those four carry a `BCLIBCFFI_v3_` prefix in
      * the binary and these macros map the final names onto them, so v3 sources and tests spell only the final names. The
-     * macros and the prefix disappear together with the v2 API; nothing links the prefixed names.
+     * macros and the prefix disappear together with the v2 API.
+     *
+     * Limits of the macros: they rename identifiers in C and C++ sources and do not touch strings. A symbol lookup by
+     * the final name (dlsym, ctypes, a wasm export table, an FFI loader) binds to the v2 function, which has a
+     * different `BCLIBCFFI_Error` layout, so it must not be used for these four names while v2 exists. The layout test
+     * links the prefixed names. A binding generator that runs the preprocessor emits `BCLIBCFFI_v3_*` names; they change
+     * again when the prefix goes (phase 5), so such a binding is regenerated then.
      */
     /* BCLIBCFFI_V3_COEXIST_BEGIN */
 #define BCLIBCFFI_get_layout BCLIBCFFI_v3_get_layout
@@ -314,7 +322,8 @@ extern "C"
     } BCLIBCFFI_Wind;
 
     /**
-     * The shot, in natural units. 176 bytes with 8-byte pointers, 168 on wasm32, 164 on i386. It has no `config` and no
+     * The shot, in natural units. 176 bytes with 8-byte pointers; 168 on wasm32, ARM32 and MSVC x86 (4 bytes of tail
+     * padding); 164 on SysV i386 only. It has no `config` and no
      * `method` member (those are engine state) and no stability coefficient: the engine computes the Miller stability
      * coefficient itself when `BCLIBCFFI_engine_set_shot` builds the core shot (exactly what the former per-call
      * conversion did, which passed 0 and let the core compute it). Member names are those of v2 and of the core's shot.
@@ -347,7 +356,8 @@ extern "C"
         /**
          * Integration step, by method (the core reads it as it is):
          *  - RK4, Velocity Verlet and the adaptive methods: a time step in SECONDS;
-         *  - Euler: a DISTANCE step in FEET (the time step of each iteration is calc_step / speed, speed clamped to >= 1 ft/s).
+         *  - Euler: a DISTANCE step in FEET (the time step of each iteration is calc_step / speed, where speed is the
+         *    AIR-RELATIVE speed |v - wind|, clamped to >= 1 ft/s; not the ground speed).
          * `> 0` is used as it is. `<= 0` or NaN selects the method default times `cStepMultiplier` of the engine config:
          * 0.0025 (RK4, Cash-Karp, Dormand-Prince, Tsitouras), 0.001 (Velocity Verlet), 0.5 (Euler); that needs
          * `BCLIBCFFI_engine_set_config` first.
@@ -421,7 +431,9 @@ extern "C"
      *
      * @param out      Buffer of at least `out_len` int32 elements; nullable only with out_len == 0.
      * @param out_len  Capacity of `out`; a negative value counts as 0.
-     * @return BCLIBCFFI_LAYOUT_FIELD_COUNT always; writes min(out_len, BCLIBCFFI_LAYOUT_FIELD_COUNT) values.
+     * @return BCLIBCFFI_LAYOUT_FIELD_COUNT always; writes min(out_len, BCLIBCFFI_LAYOUT_FIELD_COUNT) values. With
+     *         `out == NULL` and `out_len > 0` it still returns the count and writes nothing (no status, no error: this
+     *         function has no `err`).
      */
     BCLIBC_API int32_t BCLIBCFFI_get_layout(int32_t *out, int32_t out_len);
 
@@ -459,6 +471,10 @@ extern "C"
      * Miller stability coefficient). The caller's arrays are read during the call only. A `calc_step <= 0` or NaN needs
      * `set_config` first (BCLIBCFFI_ERR_LOGIC otherwise). On failure the previous shot is kept. A drag table of fewer
      * than 2 points gives BCLIBCFFI_ERR_INVALID_ARGUMENT.
+     *
+     * Input contract of the shot (checked here, before the core is called; each violation gives
+     * BCLIBCFFI_ERR_INVALID_ARGUMENT and leaves the previous shot): `drag_table_size >= 2`; `mach_data` and `cd_data`
+     * non-NULL; `wind_count >= 0`; `winds` non-NULL when `wind_count > 0`.
      */
     BCLIBC_API int32_t BCLIBCFFI_engine_set_shot(BCLIBCFFI_Engine *eng, const BCLIBCFFI_Shot *shot, BCLIBCFFI_Error *err);
 
@@ -477,7 +493,9 @@ extern "C"
     // ============================================================================
     // Engine operations
     //
-    // Each is the core engine method of the same name. Each needs `set_config` and `set_shot` to have succeeded;
+    // Each is the core engine method of the same name, except `BCLIBCFFI_engine_range_for_angle`, which is the core's
+    // `range_for_angle_checked` (the plain `range_for_angle` answers 0 on a non-finite integration; here that is an
+    // error). Each needs `set_config` and `set_shot` to have succeeded;
     // otherwise it returns BCLIBCFFI_ERR_LOGIC with "BCLIBCFFI_<function>: call set_config/set_shot first". Each may run
     // long and touches no language runtime, so a wrapper can call it without its global lock.
     //
@@ -505,7 +523,7 @@ extern "C"
                                                   const BCLIBCFFI_TrajectoryData **out_records, int32_t *out_count,
                                                   int32_t *out_reason, BCLIBCFFI_Error *err);
 
-    /** `key` is a BCLIBCFFI_TrajectoryInterpKey. On BCLIBCFFI_ERR_INTERCEPTION, err->raw_data and err->full_data hold the last valid point. */
+    /** `key` is a BCLIBCFFI_BaseTrajInterpKey. On BCLIBCFFI_ERR_INTERCEPTION, err->raw_data and err->full_data hold the last valid point. */
     BCLIBC_API int32_t BCLIBCFFI_engine_integrate_at(BCLIBCFFI_Engine *eng, int32_t key, double target_value,
                                                      BCLIBCFFI_BaseTrajData *raw_out, BCLIBCFFI_TrajectoryData *full_out,
                                                      BCLIBCFFI_Error *err);
@@ -577,12 +595,14 @@ extern "C"
     BCLIBC_API int32_t BCLIBCFFI_traj_seq_get(const BCLIBCFFI_TrajSeq *seq, int32_t idx, BCLIBCFFI_BaseTrajData *out,
                                               BCLIBCFFI_Error *err);
 
+    /** `key` is a BCLIBCFFI_BaseTrajInterpKey. */
     BCLIBC_API int32_t BCLIBCFFI_traj_seq_get_at(const BCLIBCFFI_TrajSeq *seq, int32_t key, double value,
                                                  double start_from_time, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err);
 
     BCLIBC_API int32_t BCLIBCFFI_traj_seq_get_at_slant_height(const BCLIBCFFI_TrajSeq *seq, double look_angle_rad,
                                                               double value, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err);
 
+    /** `key` is a BCLIBCFFI_BaseTrajInterpKey. */
     BCLIBC_API int32_t BCLIBCFFI_traj_seq_interpolate_at(const BCLIBCFFI_TrajSeq *seq, int32_t idx, int32_t key, double value,
                                                          BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err);
 
@@ -590,6 +610,7 @@ extern "C"
     // Span forms: for a consumer that holds its own copy of the steps (the same core code as the sequence forms, no copy)
     // ============================================================================
 
+    /** `key` is a BCLIBCFFI_BaseTrajInterpKey. */
     BCLIBC_API int32_t BCLIBCFFI_traj_get_at(const BCLIBCFFI_BaseTrajData *steps, int32_t count, int32_t key, double value,
                                              double start_from_time, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err);
 
@@ -597,6 +618,7 @@ extern "C"
                                                           double look_angle_rad, double value, BCLIBCFFI_BaseTrajData *out,
                                                           BCLIBCFFI_Error *err);
 
+    /** `key` is a BCLIBCFFI_BaseTrajInterpKey. */
     BCLIBC_API int32_t BCLIBCFFI_traj_interpolate_at(const BCLIBCFFI_BaseTrajData *steps, int32_t count, int32_t idx,
                                                      int32_t key, double value, BCLIBCFFI_BaseTrajData *out,
                                                      BCLIBCFFI_Error *err);
@@ -619,14 +641,15 @@ extern "C"
      * Interpolation of a BaseTrajData field by `key` (no method argument): the step convention of the core's
      * BaseTrajData::interpolate. The two steps (p0, p1) and (p1, p2) are tried; the step that brackets `value` gives the
      * cubic Hermite of that step; the 3-point PCHIP interpolates every field only when neither step brackets it. Equal
-     * key values give BCLIBCFFI_ERR_DOMAIN with f64_0, f64_1 = the first two key values.
+     * key values give BCLIBCFFI_ERR_DOMAIN with f64_0, f64_1 = the first two key values. `key` is a
+     * BCLIBCFFI_BaseTrajInterpKey.
      */
     BCLIBC_API int32_t BCLIBCFFI_base_traj_interpolate(int32_t key, double value, const BCLIBCFFI_BaseTrajData *p0,
                                                        const BCLIBCFFI_BaseTrajData *p1, const BCLIBCFFI_BaseTrajData *p2,
                                                        BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err);
 
     /**
-     * 3-point interpolation of a record field (`method` is a BCLIBCFFI_InterpMethod: PCHIP or linear). A record carries
+     * 3-point interpolation of a record field (`key` is a BCLIBCFFI_TrajectoryInterpKey, `method` a BCLIBCFFI_InterpMethod: PCHIP or linear). A record carries
      * no velocity, so this stays a 3-point interpolation.
      */
     BCLIBC_API int32_t BCLIBCFFI_interpolate_trajectory_data(int32_t key, double value, const BCLIBCFFI_TrajectoryData *t0,

@@ -1,6 +1,6 @@
 // ABI v3 oracle skeleton (plan 4.3 `test_ffi_engine.cpp`; roadmap phase 2).
 //
-// RED UNTIL THE v3 HEADER LANDS: written before the header, against the declarations of plan sections 1.2, 1.3 and 1.5.
+// Written against the declarations of plan sections 1.2, 1.3 and 1.5.
 //
 // This file checks NOTHING behavioural: phase 3 fills it with the direct-core oracle (ABI path against the hand-written
 // BCLIBC_BaseEngine path, bit for bit, 12 operations x 6 methods). What it pins now, at compile time and without
@@ -9,7 +9,8 @@
 //   - all 45 exported symbols are declared with exactly the plan's signatures (counts and indices are int32_t, enum
 //     values travel as int32_t, handles are opaque pointers, no int64_t, no size_t);
 //   - BCLIBCFFI_Engine and BCLIBCFFI_TrajSeq are incomplete types;
-//   - none of the listed status enumerators has the value 5 (the v2 GENERIC slot; the text check covers ERR_GENERIC), and
+//   - none of the listed status enumerators has the value 5 (the v2 GENERIC slot; the text check covers ERR_GENERIC).
+//
 // The header text checks (no ERR_GENERIC in the v3 section, symbol count, forbidden v2 types) are the ctest
 // `bclibc_ffi_v3_header_text` (tests/check_ffi_v3_header.cmake).
 //

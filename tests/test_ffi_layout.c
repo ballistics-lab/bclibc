@@ -2,7 +2,6 @@
  * ABI v3 layout contract (plan section 1.1, 1.3, 1.4, 1.6; roadmap phase 2).
  *
  * Pure C99: built with -std=c99 -Wall -Wextra -pedantic -Werror (tests/CMakeLists.txt). The header must compile as C99.
- * RED UNTIL THE v3 HEADER LANDS: this file is written before the header and defines it.
  *
  * What is checked:
  *   1. the value of every enum constant of section 1.3 (the status codes with 5 reserved, the methods with NONE = -1);
