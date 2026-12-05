@@ -515,7 +515,7 @@ namespace bclibc
         double latitude_deg;   ///< geographic latitude [-90..+90]; NaN → no Coriolis effect
         double azimuth_deg;    ///< shot azimuth [0..360); NaN → flat-fire drift only
 
-        double calc_step;      ///< integration step in feet
+        double calc_step;      ///< integration step: seconds (RK4, Velocity Verlet, adaptive); feet for Euler (time step = calc_step / speed)
 
         /**
          * @brief Assemble engine-ready BCLIBC_ShotProps.

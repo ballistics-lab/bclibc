@@ -34,11 +34,11 @@ a new gap), 2.6 (tiny entry choice), 3 (baseline), 4.2 (goldens, parity gate), 4
 | Q5 | Search ops overwrite the shot aim | **Document only** (as C++); no save/restore in the ABI | The ABI mirrors the C++ methods; the wrapper's per-call `set_config` + `set_shot` makes the overwrite invisible | 1.5.1, the cant case in 4.3, BC4 oracle text |
 
 **Decision records [r3].**
-- [DECIDED: Q1 = A, 2026-12-03, by the orchestrator under the user's delegation]. Baseline `57bc92fbde7d49a4560709b53434de3dcd230a94` (`fix/ridder-zero-fixes` HEAD at the time of writing; re-record the X6 golden, the FIX venv, the step table and the benchmarks at the implementation start if the branch has moved). The Python spec in pbc-c8b already asserts C37, C38, C18, the Hermite convention and the exact constants, so a v3 built on 409672c could not pass it; goldens recorded there would be stale by design. Staying put would also leave the X5 fix and the tiny Ridder entries out and make a later merge conflict with every v3 commit. The user's earlier decision (2026-11-25) keeps the work in the same branch and PR #53, so the v3 commits are stacked on 57bc92f rather than branched from a merged main.
-- [DECIDED: Q2 = A (gate = FIX on 57bc92f), 2026-12-03, by the orchestrator under the user's delegation]. The v3 build runs on the same core as the FIX build, so "old exts vs v3" isolates the ABI and the wrapper; with `cant == 0` the old-API output must be bit-identical and every other difference needs a justified row. OLD cf13f5e cannot be matched on 57bc92f (step counts and values moved by the intended fixes C1..C42), so it is kept as an informative diff whose allowlist rows cite the C-ids of `decisions/c_register.md`; an allowlist the size of the fix list is not a pass/fail gate.
-- [DECIDED: Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation]. The core's "Value error (" / "Runtime error (" decoration is removed by each wrapper with the rule pbc-c8b already has (`strip_core_decoration`); the ABI returns `what()` verbatim. This keeps the ABI a mirror of the core (no prefix knowledge in C++, bit-for-bit oracle compare, a new core prefix cannot leak silently through ABI code) and costs one small rule and one test per wrapper. Layout and codes are the same under either option.
-- [DECIDED: Q4 = drop the harness, 2026-12-03, by the orchestrator under the user's delegation]. `_test_engine.pyx` reads `_this.shot.*`, which the opaque descriptor removes; test-only accessors would be ABI surface for the life of v3.x and keeping the harness would put the core back into the wheel. Its two users are re-expressed through the stateless helpers and the public engine API (4.2); two assertion families that only the core can see (per-Mach C_d, atmosphere density) move to bclibc C++ tests. The symbol count stays 45.
-- [DECIDED: Q5 = document only, 2026-12-03, by the orchestrator under the user's delegation]. Search operations overwrite the engine's shot aim (`barrel_elevation`, and `barrel_azimuth` with a cant), as in C++; an integrate after a search without a fresh `set_shot` uses the clobbered aim. The wrapper's per-call `set_config + set_shot` makes this invisible, and a save/restore would cost a `BCLIBC_Shot` copy per search and break the one-to-one mirror of the C++ methods. The oracle test asserts the documented clobbering.
+- [DECIDED: audit Q1 = A, 2026-12-03, by the orchestrator under the user's delegation]. Baseline `57bc92fbde7d49a4560709b53434de3dcd230a94` (`fix/ridder-zero-fixes` HEAD at the time of writing; re-record the X6 golden, the FIX venv, the step table and the benchmarks at the implementation start if the branch has moved). The Python spec in pbc-c8b already asserts C37, C38, C18, the Hermite convention and the exact constants, so a v3 built on 409672c could not pass it; goldens recorded there would be stale by design. Staying put would also leave the X5 fix and the tiny Ridder entries out and make a later merge conflict with every v3 commit. The user's earlier decision (2026-11-25) keeps the work in the same branch and PR #53, so the v3 commits are stacked on 57bc92f rather than branched from a merged main.
+- [DECIDED: audit Q2 = A (gate = FIX on 57bc92f), 2026-12-03, by the orchestrator under the user's delegation]. The v3 build runs on the same core as the FIX build, so "old exts vs v3" isolates the ABI and the wrapper; with `cant == 0` the old-API output must be bit-identical and every other difference needs a justified row. OLD cf13f5e cannot be matched on 57bc92f (step counts and values moved by the intended fixes C1..C42), so it is kept as an informative diff whose allowlist rows cite the C-ids of `decisions/c_register.md`; an allowlist the size of the fix list is not a pass/fail gate.
+- [DECIDED: audit Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation]. The core's "Value error (" / "Runtime error (" decoration is removed by each wrapper with the rule pbc-c8b already has (`strip_core_decoration`); the ABI returns `what()` verbatim. This keeps the ABI a mirror of the core (no prefix knowledge in C++, bit-for-bit oracle compare, a new core prefix cannot leak silently through ABI code) and costs one small rule and one test per wrapper. Layout and codes are the same under either option.
+- [DECIDED: audit Q4 = drop the harness, 2026-12-03, by the orchestrator under the user's delegation]. `_test_engine.pyx` reads `_this.shot.*`, which the opaque descriptor removes; test-only accessors would be ABI surface for the life of v3.x and keeping the harness would put the core back into the wheel. Its two users are re-expressed through the stateless helpers and the public engine API (4.2); two assertion families that only the core can see (per-Mach C_d, atmosphere density) move to bclibc C++ tests. The symbol count stays 45.
+- [DECIDED: audit Q5 = document only, 2026-12-03, by the orchestrator under the user's delegation]. Search operations overwrite the engine's shot aim (`barrel_elevation`, and `barrel_azimuth` with a cant), as in C++; an integrate after a search without a fresh `set_shot` uses the clobbered aim. The wrapper's per-call `set_config + set_shot` makes this invisible, and a save/restore would cost a `BCLIBC_Shot` copy per search and break the one-to-one mirror of the C++ methods. The oracle test asserts the documented clobbering.
 
 **New facts that the plan now carries (section 8):** exact constants (gravity, metre-to-foot, py unit factors), the C38 max-range bracket clip,
 the pinned `find_max_range` bracket semantics, the 8-method `EngineProtocol` and its mapping to the v3 symbols (section 1.5.2), the Hermite-step
@@ -57,7 +57,7 @@ convention for every step query, the tiny single-precision job and entry points,
 - `BC` = bclibc at `origin/main` 409672c (r1 base). [r2] The current core is `fix/ridder-zero-fixes` 57bc92f (`BC57`). My copies of the header, FFI and core in
   `plan_v3/{hdr.h,ffi.cpp,engine.cpp,tiny_engine.h}` are **409672c copies and are stale** (engine.cpp, ffi.cpp, tiny_engine.h changed; hdr.h only in
   comments); line references marked `[V57]` were re-derived against the worktree at 57bc92f. Which of the two is the base of the v3 branches is
-  [DECIDED: Q1 = A, 2026-12-03, by the orchestrator under the user's delegation] [r3]: 57bc92f, see 5.1.
+  [DECIDED: audit Q1 = A, 2026-12-03, by the orchestrator under the user's delegation] [r3]: 57bc92f, see 5.1.
 - `OLD` = `origin/master:py_ballisticcalc.exts/py_ballisticcalc_exts/` (the reference).
 - `CABI` = `origin/claude/cabi-cython-prototype` (67fc21c).
 - `PB` = `/home/user/py-ballisticcalc`. The local clone is **shallow** (`git rev-parse --is-shallow-repository` = true, so `merge-base master cabi` finds none) [V].
@@ -84,7 +84,7 @@ convention for every step query, the tiny single-precision job and entry points,
 - **Each engine operation is the C++ method of the same name.** It takes the same arguments: the two constants are passed per call, as the old exts did.
 - **A wrapper does what old exts `_init_trajectory` did, then calls the method.** Per call it runs `set_config(...)` and `set_shot(...)` (calc_step included), so parity holds by construction. [r2] "By construction" means parity with the same core: the
   ABI path equals the hand-written C++ oracle path on the same bclibc commit. Parity with the OLD exts (cf13f5e) holds only on the OLD core and is not reachable on
-  57bc92f for step counts and some values (section 4.2, [DECIDED: Q2 = A, 2026-12-03, by the orchestrator under the user's delegation] [r3]: the gate is FIX on 57bc92f, OLD is informative).
+  57bc92f for step counts and some values (section 4.2, [DECIDED: audit Q2 = A, 2026-12-03, by the orchestrator under the user's delegation] [r3]: the gate is FIX on 57bc92f, OLD is informative).
 - **Where old exts copied nothing, v3 copies nothing.**
   - Dense output is written straight into the caller's TrajSeq.
   - get_at searches in place.
@@ -112,7 +112,7 @@ convention for every step query, the tiny single-precision job and entry points,
   - In every struct, doubles come first, then `int32_t`, then pointers.
   - So all offsets are identical on x86_64, aarch64, i386 (where a struct double has 4-byte alignment), and wasm32.
   - Only the offsets of pointer members and the `sizeof` of a struct that holds pointers differ (4- versus 8-byte pointers).
-  - The rule is checked by `_Static_assert` in a C test file and by `get_layout` (§1.6). This is open question **Q3**.
+  - The rule is checked by `_Static_assert` in a C test file and by `get_layout` (§1.6). This is open question **r1-Q3** (section 6).
 - **Status codes.**
   - Every fallible function returns an `int32_t` status, the same value as `err->code`.
   - `err` may be NULL, in which case only the return value reports the failure.
@@ -195,7 +195,7 @@ The v2 GENERIC sites (r1: ffi.cpp:96 default, 464, 508, 528, 743, 816-854, 986, 
 - zero division in `interpolate_2pt` goes to DOMAIN;
 - the `setEngineError` default becomes unreachable. It is written without a `default:` label, so `-Wswitch` covers every `Kind`.
 
-Keeping the numbering means the mapping tables in the six wrappers change only by removing GENERIC (open question **Q5**).
+Keeping the numbering means the mapping tables in the six wrappers change only by removing GENERIC (open question **r1-Q5**).
 
 The other enums keep their v2 values exactly (hdr.h [V]):
 - `BCLIBCFFI_TrajFlag` (NONE 0, ZERO_UP 1, ZERO_DOWN 2, ZERO 3, MACH 4, RANGE 8, APEX 16, ALL 31, MRT 32);
@@ -275,7 +275,7 @@ typedef enum BCLIBCFFI_IntegrationMethod {
 | | `cant_angle_rad` | double | 112 | `!= 0` selects the exact canted frame (C37) in every search op [r2] |
 | | `latitude_deg` | double | 120 | NaN = none (needs a finite-math build, 1.1) |
 | | `azimuth_deg` | double | 128 | NaN = none (ditto) |
-| | **`calc_step`** | double | 136 | s; `> 0` is used as is; `<= 0` or NaN means the method default (§1.5) |
+| | **`calc_step`** | double | 136 | s for RK4, Verlet and the adaptive methods; **ft for Euler** (a distance step, the time step is `calc_step / speed`, speed clamped to >= 1 ft/s: euler.cpp:20-25, :167). `> 0` is used as is; `<= 0` or NaN means the method default (§1.5) [phase 2, V] |
 | | `drag_table_size` | int32 | 144 | |
 | | `wind_count` | int32 | 148 | |
 | | `mach_data` | `const double*` | 152 | borrowed for the duration of `set_shot` only |
@@ -304,6 +304,8 @@ Notes on the table:
   - `calc_step` is added;
   - pointers come last;
   - the member names stay those of v2 and of `BCLIBC_Shot`, so a reader can map them one to one.
+  - [phase 2, V] there is no `stability_coefficient` member: the old exts also passed 0 (`bind.pyx` `shot.stability_coefficient = 0.0`, as v2 `bclibc_ffi.cpp` does) and the core computes the Miller coefficient in the `BCLIBC_ShotProps` constructor (`update_stability_coefficient`, base_types.cpp:136), so `set_shot` computing it is the old per-call behaviour.
+  - [phase 2] While v2 exists, the v3 declarations are in `include/bclibc/ffi/bclibc_ffi_v3.h` (the two headers declare the same type names and cannot meet in one translation unit; the v3 header refuses to follow the v2 one). Four exported names collide with v2 and are incompatible (`get_layout`, `base_traj_interpolate`, `interpolate_2pt`, `interpolate_trajectory_data`: a different `Error` layout, a different layout table); the v3 header maps them onto `BCLIBCFFI_v3_*` with macros that phase 5 deletes together with v2. The other six same-named functions (`get_version`, `get_correction`, `calculate_energy`, `calculate_ogw`, `hermite`, `interpolate_3pt`) are scalar-only with identical semantics: one definition serves both ABIs.
 
 **Aim, cant and the search ops [r2]** (core C37, `set_aim`; engine.cpp:317-339 [V57]; gap-audit G1/section 1). These are behaviour notes for the descriptor docs, no symbol:
 - `BCLIBC_BaseEngine::set_aim(E)` and the member `aim_elevation` are internal to C++ (engine.hpp:122); the FFI never calls them and v3 exports nothing for them.
@@ -312,7 +314,7 @@ Notes on the table:
 - Every search op (`error_at_distance`, `range_for_angle`, `find_max_range`, `zero_angle*`, `find_zero_*`) **overwrites the engine's shot aim**:
   `shot.barrel_elevation` and, when `cant_angle_rad != 0`, `shot.barrel_azimuth` too. `engine_integrate`, `engine_find_apex` and
   `engine_trajectory_data_from_base` after a search **without a fresh `engine_set_shot`** use the clobbered aim. The wrappers of r1 are not affected (they run
-  `set_config + set_shot` per call). The ABI does not save or restore the shot: [DECIDED: Q5 = document only, 2026-12-03, by the orchestrator under the user's delegation] [r3], section 1.5.1.
+  `set_config + set_shot` per call). The ABI does not save or restore the shot: [DECIDED: audit Q5 = document only, 2026-12-03, by the orchestrator under the user's delegation] [r3], section 1.5.1.
 - With `cant_angle_rad != 0` the search ops ignore `Shot.barrel_azimuth_rad` and the angle they return is the total elevation E of the vertical plane
   (`aim_elevation`; it equals `shot.barrel_elevation` only up to rounding). Without a cant nothing of this applies (`shot.cant_sine == 0`: only
   `barrel_elevation` is written). `integrate` and `find_apex` receive the final elevation and azimuth and are unchanged.
@@ -332,7 +334,7 @@ Ownership and lifetime are stated per group. "eng" always means a `BCLIBCFFI_Eng
 ```c
 BCLIBC_API const char *BCLIBCFFI_get_version(void);            /* static string, git describe of the build, e.g. "3.0.0" */
 BCLIBC_API int32_t BCLIBCFFI_get_layout(int32_t *out, int32_t out_len);   /* returns BCLIBCFFI_LAYOUT_FIELD_COUNT; writes min(out_len, count) */
-#define BCLIBCFFI_LAYOUT_FIELD_COUNT <generated>   /* referenced by v2's header but never defined (audit §2.11) */
+#define BCLIBCFFI_LAYOUT_FIELD_COUNT 97   /* referenced by v2's header but never defined (audit §2.11) */
 ```
 
 **Engine lifecycle** (mirrors `__cinit__` and `__dealloc__`, and the assignment of `integrate_func` in each subclass `__cinit__`)
@@ -349,7 +351,7 @@ BCLIBC_API int32_t BCLIBCFFI_engine_set_method(BCLIBCFFI_Engine *eng, int32_t me
 BCLIBC_API int32_t BCLIBCFFI_engine_get_method(const BCLIBCFFI_Engine *eng);   /* the method value, or NONE for NULL */
 ```
 
-This is open question **Q1**: create plus set_method, versus `create(method)`.
+This is open question **r1-Q1**: create plus set_method, versus `create(method)`.
 
 **Engine state** (mirrors old `_init_trajectory`, base_engine.pyx:413-436 [V], and the tolerance push in engines.pyx:128-138 [V])
 
@@ -431,7 +433,7 @@ BCLIBC_API int32_t BCLIBCFFI_engine_range_for_angle(BCLIBCFFI_Engine *eng, doubl
   non-finite integration in `range_for_angle` is an error (`range_for_angle_checked`, engine.cpp:874), not a range of 0.
 - **Aim.** See the aim note after 1.4: search ops overwrite `shot.barrel_elevation` (and `barrel_azimuth` with a cant); with a cant they ignore
   `Shot.barrel_azimuth_rad` and return the total elevation E.
-  [DECIDED: Q5 = document only, 2026-12-03, by the orchestrator under the user's delegation] [r3]. The descriptor docs (as C++ documents it) state:
+  [DECIDED: audit Q5 = document only, 2026-12-03, by the orchestrator under the user's delegation] [r3]. The descriptor docs (as C++ documents it) state:
   - every search operation (`error_at_distance`, `range_for_angle`, `find_max_range`, `zero_angle*`, `find_zero_*`) **overwrites the engine's shot aim**: `barrel_elevation` and, when `cant_angle_rad != 0`, `barrel_azimuth` too;
   - an `engine_integrate`, `engine_find_apex` or `engine_trajectory_data_from_base` after a search **without a fresh `engine_set_shot`** uses the clobbered aim; that is not a bug, it is the C++ engine's behaviour, and the ABI does not hide it;
   - the wrappers are unaffected because they run `set_config + set_shot` per call (and `calc_step` with it), so the overwrite is invisible to a wrapper's user; a direct C consumer that reuses an engine must call `engine_set_shot` again before an integrate that follows a search.
@@ -542,9 +544,9 @@ and TB1 must cover both tiny point entries (2.5).
 
 `BCLIBCFFI_LAYOUT_FIELD_COUNT` is defined in the header.
 
-Both the C++ table and the macro are generated from the header by `layout_gen.py`, which already reproduces v2's 100 values exactly (research_ffi_generation §5.5 [A]). A CI check compares the generated output with the committed one.
+[phase 2] The table is written once, as a list of `sizeof` / `offsetof` expressions over the header's own types (`src/ffi/bclibc_ffi_v3.cpp`), so it cannot drift from the header; `BCLIBCFFI_LAYOUT_FIELD_COUNT` is a literal in the header, tied to the table by a `static_assert`, and `tests/test_ffi_layout.c` re-derives the whole table from `offsetof` in its own file and compares. A generator (`layout_gen.py`) would add a second source of truth and no check that these do not already give, so it is dropped.
 
-The format question is open question **Q4**. Because the offsets of §1.4 are the same on every target except for pointers, a reader can also hard-code them and treat `get_layout` as the check.
+The format question is open question **r1-Q4**. Because the offsets of §1.4 are the same on every target except for pointers, a reader can also hard-code them and treat `get_layout` as the check.
 
 ### 1.7 Error and message conventions
 
@@ -553,7 +555,7 @@ The format question is open question **Q4**. Because the offsets of §1.4 are th
 - **`message` is the core `what()` text verbatim** (ASCII), truncated to 511 bytes. [r2] The core puts a kind prefix on some messages ("Value error (...)", "Runtime error (...)";
   for example the gravity message and the `find_apex` barrel <= 0 text); the py exts strip it before raising (`strip_core_decoration`, `exceptions.pxd:38` [V57], pbc-c8b 19f4352)
   to match the pure-Python engines' text.
-  - [DECIDED: Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]. **The ABI does not strip.** `Error.message` equals `what()` for every code, so the C oracle compares it bit for bit and no C++ code needs to know the core's prefixes.
+  - [DECIDED: audit Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]. **The ABI does not strip.** `Error.message` equals `what()` for every code, so the C oracle compares it bit for bit and no C++ code needs to know the core's prefixes.
   - **The rule each wrapper implements** (the pbc-c8b `strip_core_decoration`, `exceptions.pxd:38-55` [V57 read in r3]): if the message starts with `"Value error ("` or `"Runtime error ("`, drop that prefix
     and the **last** `)` of the message (`rfind`; only when that `)` lies after the prefix) and keep the text after it, e.g. `"Value error (X)."` -> `"X."`, `"Runtime error (X)"` -> `"X"`; any other text, including the
     complete messages of the zero-finding errors, passes through unchanged. OutOfRange text is not normalised on purpose (Python reports the caller's unit, the core feet plus ". Out of range"; documented).
@@ -561,8 +563,6 @@ The format question is open question **Q4**. Because the offsets of §1.4 are th
   - `test_ffi_errors` (4.3) asserts the **verbatim** text (the prefix is present) for the gravity case and the `find_apex` barrel <= 0 case.
   - The layout, codes and payloads are the same under either choice.
   - ZeroFindingError carries its own text (1.3, 1.5.1); the wrapper passes `err.message` as its `reason`.
-  - Messages that originate in the ABI read `"BCLIBCFFI_<function>: <reason>"`.
-  - Wrappers that must reproduce Python texts own those texts. The only such text today is the has_point message, `"Zero-angle fast path did not evaluate a trajectory point"`, which is raised by the wrapper (decision 2). It is identical in OLD base_engine.pyx:188,263 and the spec base_engine.py:801,992 [V].
   - Messages that originate in the ABI read `"BCLIBCFFI_<function>: <reason>"`.
   - Wrappers that must reproduce Python texts own those texts. The only such text today is the has_point message, `"Zero-angle fast path did not evaluate a trajectory point"`, which is raised by the wrapper (decision 2). It is identical in OLD base_engine.pyx:188,263 and the spec base_engine.py:801,992 [V].
 - **Payload fields per code** are as listed in §1.3. v2's `setEngineError` mapping (ffi.cpp:94-165 [V]) is kept, and SolverInterception is added.
@@ -632,7 +632,7 @@ What is per call and what is per engine follows old exactly:
 - Which modules and pxd files exist is open question **Q10**.
 - [r2, r3] **The test harness** `_test_engine.pyx` (`CythonEngineTestHarness`; built by `setup.py` as `_test_engine`, `CPP_EXTENSION_DEPS` line 208 [V57 in pbc-c8b]) reads `self._this.shot.*`
   (`drag_by_mach`, `atmo.update_density_factor_and_mach_for_altitude`, `spin_drift`, `update_stability_coefficient`, `cant_*`, `muzzle_velocity`, `weight`) and is used by `tests/test_python_parity.py` and `tests/test_memory_leak.py`.
-  With `BCLIBCFFI_Engine *_this` opaque there is no `_this.shot`. [DECIDED: Q4 = drop the harness, 2026-12-03, by the orchestrator under the user's delegation] [r3]:
+  With `BCLIBCFFI_Engine *_this` opaque there is no `_this.shot`. [DECIDED: audit Q4 = drop the harness, 2026-12-03, by the orchestrator under the user's delegation] [r3]:
   - **`_test_engine.pyx` is dropped**: the file is deleted and the `"_test_engine": _TEST_DEPS` entry leaves `CPP_EXTENSION_DEPS` in `setup.py`. No accessor is added to the ABI: the symbol count stays **45**.
   - Its two users are re-expressed through the stateless helpers and the public engine API; the assertion-by-assertion list is in 4.2.
   - **Derived consequence [r3, found while reading the tests]:** `_test_helpers.pyx` has the same dependency. `shot_props_addr`, `init_shot`, `free_shot`, `drag_eval_current` read `e._this.shot` and every other
@@ -657,7 +657,7 @@ What is per call and what is per engine follows old exactly:
 
 **Results.**
 - **Errors** [r2]: ZeroFindingError reason = `err.message`; INVALID_ARGUMENT from `check_gravity` maps to ValueError; non-finite state is SOLVER_RUNTIME; decoration stripping
-  is done by the wrapper ([DECIDED: Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]; 1.7): the exts keep `strip_core_decoration` in `raise_engine_error`, the ABI returns the core text verbatim.
+  is done by the wrapper ([DECIDED: audit Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]; 1.7): the exts keep `strip_core_decoration` in `raise_engine_error`, the ABI returns the core text verbatim.
 - **Records:** a loop over the borrowed `recs[i]` builds `TrajectoryData` as cabi does today (`_traj`). Nothing to free.
 - **Dense:**
   - `CythonizedBaseTrajSeq` owns a `BCLIBCFFI_TrajSeq*` (`__cinit__` creates it, `__dealloc__` destroys it).
@@ -705,7 +705,7 @@ What is per call and what is per engine follows old exactly:
 - `_DenseSeq.get_at` calls the span function `traj_get_at` over its bytes. Today's v2 call copied the whole array each time (X6), so this is an improvement.
 
 **Errors.**
-- [r2] Pass the ZeroFindingError text as the reason; message decoration is the wrapper's ([DECIDED: Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]; 1.7): `_raise` strips the "Value error (" / "Runtime error (" prefix.
+- [r2] Pass the ZeroFindingError text as the reason; message decoration is the wrapper's ([DECIDED: audit Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]; 1.7): `_raise` strips the "Value error (" / "Runtime error (" prefix.
 - `_raise` reads `err.raw_data/full_data` for code 4, giving `(BaseTrajData, TrajectoryData)` (fixes T15).
 - `has_point` raises (fixes T16).
 - GENERIC is removed from `_ERROR_TYPES`.
@@ -739,7 +739,7 @@ What is per call and what is per engine follows old exactly:
 - `zero_angle` must call the native zero-*angle* path, not `zero_point[0]` with a blanket `except SolverRuntimeError` (plan_canon 4.2 [A]). With has_point raising, close targets would otherwise always fall back. That is open question **Q15**.
 
 **Also.**
-- `BcException.fromStatus`: drop GENERIC; read the interception payload (optional: Dart has no `integrate_raw_at` API today). [r2] Decoration stripping in `fromStatus` ([DECIDED: Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]; rule in 1.7).
+- `BcException.fromStatus`: drop GENERIC; read the interception payload (optional: Dart has no `integrate_raw_at` API today). [r2] Decoration stripping in `fromStatus` ([DECIDED: audit Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]; rule in 1.7).
 - `scripts/ci/verify-bclibc.sh` pin line.
 
 ### 2.4 js-ballistics (wasm)
@@ -756,7 +756,7 @@ What is per call and what is per engine follows old exactly:
 - `denseGetAt` becomes `traj_get_at` over its written steps (today the same array is written per query; that cost stays unless the steps move into a kept seq).
 - A long-lived seq per `HitResult` would need a FinalizationRegistry plus `dispose()`. I recommend it only if a profile shows the copy-back to matter [INF].
 
-**Errors.** `errorFromStatus` drops GENERIC; `lastData` takes the payload for code 4. [r2] Decoration stripping in `errorFromStatus` ([DECIDED: Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]; rule in 1.7).
+**Errors.** `errorFromStatus` drops GENERIC; `lastData` takes the payload for code 4. [r2] Decoration stripping in `errorFromStatus` ([DECIDED: audit Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]; rule in 1.7).
 
 ### 2.5 tiny_bclibc (behaviour only; its own C99 API, error codes and `real_t` stay; decision 6)
 
@@ -816,7 +816,7 @@ the Python `find_zero_angle` / `find_zero_point` and reports OUT_OF_RANGE for a 
   - the `toC` pass over the records.
 
 **Spike, as throw-away code under `scratchpad/plan_v3/spike/`, no repository touched; about 2 days.**
-1. bclibc scratch clone at **57bc92f** ([DECIDED: Q1 = A, 2026-12-03, by the orchestrator under the user's delegation] [r3]; r1 used 409672c; if `fix/ridder-zero-fixes` has moved past 57bc92f at spike time, clone 57bc92f anyway and re-record at the implementation start):
+1. bclibc scratch clone at **57bc92f** ([DECIDED: audit Q1 = A, 2026-12-03, by the orchestrator under the user's delegation] [r3]; r1 used 409672c; if `fix/ridder-zero-fixes` has moved past 57bc92f at spike time, clone 57bc92f anyway and re-record at the implementation start):
    - add `src/ffi/bclibc_ffi_v3_spike.cpp` with `engine_create/destroy/set_method/set_config/set_shot/set_tolerances/get_step_stats/integrate/zero_angle_with_fallback/find_zero_point` and `traj_seq_create/destroy/get_at`;
    - about 300 lines, reusing the v2 helpers `initEngineFromShot` and `toC`.
 2. A copy of cabi `_native.pyx` where `CythonizedRK4IntegrationEngine` and `CythonizedCashKarpIntegrationEngine`:
@@ -879,7 +879,7 @@ New: `tests/test_engine_contract.py`. Native-only items are guarded by capabilit
 
 Golden data is recorded from **FIX on bclibc 57bc92f**: the old exts architecture (the pbc-c8b exts as they are, built against 57bc92f) in the FIX venv, and stored in `exts/tests/data/` (R17). OLD (cf13f5e) is not reachable by a v3 build
 on 57bc92f for step counts and several values (max-range golden section follows Python with `cMaxIterations` iterations, lofted bound 89.9 deg, Ridder angle tol 1e-7, `find_zero_angle` returns `next_angle`; Hermite step queries; range limit waits for
-3 integration steps; time rows before range rows; exact gravity and metre-to-foot constants; audit G4, G5, G11, G12). [DECIDED: Q2 = A, 2026-12-03, by the orchestrator under the user's delegation] [r3]:
+3 integration steps; time rows before range rows; exact gravity and metre-to-foot constants; audit G4, G5, G11, G12). [DECIDED: audit Q2 = A, 2026-12-03, by the orchestrator under the user's delegation] [r3]:
 - **The parity gate is "FIX on 57bc92f".** v3 must reproduce the current core: for `cant == 0` the old-API outputs and the v3 outputs are **bit-identical** (the method of 8 (g): before and after libraries, the same C baseline driver, text dumps diffed);
   for `cant != 0` and anywhere v3 deliberately changes behaviour (has_point raising in the wrapper, interception payload, `calc_step` reaching the step, X6), a difference is allowed only as a **per-row justified** entry that names the intended change; anything else fails.
 - **OLD cf13f5e is an informative diff**, run in the same harness and never a pass/fail claim. Each OLD-vs-NEW difference that is explained by an intended core fix (C1..C42 of `decisions/c_register.md`: audit G4, G5, G11, G12 and the constants of section 8) is one allowlist row
@@ -893,7 +893,7 @@ on 57bc92f for step counts and several values (max-range golden section follows 
 - **`test_error_kinds.py`**: one forced case per status code and entry point; the exception type, message and payload as OLD:
   - `cMaxIterations=20.0` gives `TypeError` "'float' object cannot be interpreted as an integer" at the first call;
   - `None` / `'x'` config gives TypeError at the call, not at construction (audit §6 [A]).
-- [r3] **`test_python_parity.py` and `test_memory_leak.py`** lose `_test_engine` (`CythonEngineTestHarness`); [DECIDED: Q4 = drop the harness, 2026-12-03, by the orchestrator under the user's delegation]. What must be re-expressed, assertion by assertion
+- [r3] **`test_python_parity.py` and `test_memory_leak.py`** lose `_test_engine` (`CythonEngineTestHarness`); [DECIDED: audit Q4 = drop the harness, 2026-12-03, by the orchestrator under the user's delegation]. What must be re-expressed, assertion by assertion
   (the replacement for every item is written against the v3 wrapper; tolerances are the existing ones unless stated; items marked [NC] were not run and must be confirmed at implementation):
 
   `test_python_parity.py` (4 tests, harness methods `prepare`, `drag`, `density_and_mach`, `spin_drift`, `update_stability`, `energy`, `ogw`):
@@ -940,12 +940,12 @@ The new v3 tests are written first against the v3 header. "Red" means they do no
   - `traj_seq_data` is stable between appends;
   - the `get_at` handle, span and member forms are bit-equal;
   - the X6 refactor is pinned by comparing the span free functions with the `BaseTrajSeq` member forms **at the same commit** (bit-equal), and by a golden **re-recorded on the chosen base**
-    (57bc92f, [DECIDED: Q1 = A, 2026-12-03, by the orchestrator under the user's delegation]) [r2, r3]: a 409672c golden is stale by design (Hermite step convention, 4.3 BC1 and 1.5). Add the Hermite cases: a query inside a step, at a step end, with no bracketing step
+    (57bc92f, [DECIDED: audit Q1 = A, 2026-12-03, by the orchestrator under the user's delegation]) [r2, r3]: a 409672c golden is stale by design (Hermite step convention, 4.3 BC1 and 1.5). Add the Hermite cases: a query inside a step, at a step end, with no bracketing step
     (the 3-point PCHIP fallback).
 - [r2] **Cases that follow the new core behaviour** (oracle C++ reads `what()`, not a message member). Each is a forced input on the v3 path and on the hand-written path:
   - gravity: `cGravityConstant` = 0, +g, NaN, Inf gives `ERR_INVALID_ARGUMENT` from every operation (integrate, integrate_at, find_apex, error_at_distance, range_for_angle, find_max_range, all zero searches), `set_config` itself OK (engine.cpp:107 [V57]; core test `test_gravity_validation.cpp`);
   - vacuum: `pressure_hpa = 0` is drag-free and finite; NaN pressure, gravity or velocity gives `ERR_SOLVER_RUNTIME` without a hang (core test `test_vacuum.cpp`);
-  - cant (C37): `cant_angle_rad != 0` zero, max-range, `error_at_distance`, `range_for_angle`: the result ignores `barrel_azimuth_rad`, returns the total elevation E, and leaves `eng.shot` elevation and azimuth overwritten; an `integrate` after a search without `set_shot` uses it (**asserts the documented clobbering, as C++ does**: after a search with a cant the engine's `barrel_elevation` and `barrel_azimuth` differ from the `set_shot` values, and a following `integrate` is bit-equal to the C++ oracle that also integrates after a search without `set_shot`; with `cant == 0` only `barrel_elevation` is overwritten. [DECIDED: Q5 = document only, 2026-12-03, by the orchestrator under the user's delegation] [r3]) (core `test_exact_cant.cpp`, the `cant300` guard row);
+  - cant (C37): `cant_angle_rad != 0` zero, max-range, `error_at_distance`, `range_for_angle`: the result ignores `barrel_azimuth_rad`, returns the total elevation E, and leaves `eng.shot` elevation and azimuth overwritten; an `integrate` after a search without `set_shot` uses it (**asserts the documented clobbering, as C++ does**: after a search with a cant the engine's `barrel_elevation` and `barrel_azimuth` differ from the `set_shot` values, and a following `integrate` is bit-equal to the C++ oracle that also integrates after a search without `set_shot`; with `cant == 0` only `barrel_elevation` is overwritten. [DECIDED: audit Q5 = document only, 2026-12-03, by the orchestrator under the user's delegation] [r3]) (core `test_exact_cant.cpp`, the `cant300` guard row);
   - C38 bracket clip with a cant (`test_cant_max_range_bracket.cpp`) and the `cant = 0` bit-identity (section 8 (g));
   - C18 false root: one forced case gives code 3 with `f64_0 = |f(root)|`, `f64_1 = angle`, `i32_0 = iterations` and the "No continuous ... zero" text (`test_false_root.cpp`); the no-bracket text and "Ridder's method failed to converge." (`test_zero_no_bracket_message.cpp`);
   - `ZeroFindingError` text longer than 255 bytes is cut, not overrun (`message_text[256]`).
@@ -959,7 +959,7 @@ The new v3 tests are written first against the v3 header. "Red" means they do no
   - `_Static_assert` for every offset of §1.4 except the pointer tail;
   - `get_layout` against `offsetof`;
   - checks that the header compiles as C99 with `-Wall -Wextra -pedantic`.
-- **`test_ffi_errors.cpp`:** [r3, [DECIDED: Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation]] `Error.message` is the core `what()` **verbatim**, including the "Value error (" / "Runtime error (" prefixes (gravity case, `find_apex` barrel <= 0 case); the oracle compares it without any strip; no entry point returns 5 (forced inputs for every function); NULL-argument cases; `err == NULL` cases.
+- **`test_ffi_errors.cpp`:** [r3, [DECIDED: audit Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation]] `Error.message` is the core `what()` **verbatim**, including the "Value error (" / "Runtime error (" prefixes (gravity case, `find_apex` barrel <= 0 case); the oracle compares it without any strip; no entry point returns 5 (forced inputs for every function); NULL-argument cases; `err == NULL` cases.
 - **Static checks in CI:**
   - the projection check (every core result and error member is read by the FFI; research §5.5 found exactly the 3 losses of v2 [A]);
   - the enum `static_assert`s;
@@ -1008,7 +1008,7 @@ The new v3 tests are written first against the v3 header. "Red" means they do no
 
 ### 5.1 bclibc: ABI v3 commits on `fix/ridder-zero-fixes` (PR #53), on top of 57bc92f [r3]
 
-[DECIDED: Q1 = A, 2026-12-03, by the orchestrator under the user's delegation] [r3] Baseline for goldens, parity and the spike: bclibc `57bc92fbde7d49a4560709b53434de3dcd230a94`, the HEAD of branch `fix/ridder-zero-fixes` when this plan was written. **If the branch has moved at the implementation start, re-record** the X6 golden, the FIX venv,
+[DECIDED: audit Q1 = A, 2026-12-03, by the orchestrator under the user's delegation] [r3] Baseline for goldens, parity and the spike: bclibc `57bc92fbde7d49a4560709b53434de3dcd230a94`, the HEAD of branch `fix/ridder-zero-fixes` when this plan was written. **If the branch has moved at the implementation start, re-record** the X6 golden, the FIX venv,
 the step table and the benchmark baselines at the new HEAD (and say so in the first commit message).
 - **Branch.** [r3, reconciles r2 with the user's decision of 2026-11-25 in `decisions/docs_todo.md`, "Order change"] r2 said "merge the fix branch first, branch `abi-v3` from it". The user decided that ABI v3 and the wrapper work in bclibc continue **in the same branch `fix/ridder-zero-fixes`
   (same PR #53), no new branches**, and that PR #53 / PR #390 merge only after the wrappers. So the v3 commits are **stacked on 57bc92f in that branch**; the ABI diff is reviewable as the range `57bc92f..HEAD`; there is no separate merge of the core fixes before v3. Work in a fresh clone or worktree of the branch;
@@ -1045,7 +1045,7 @@ the step table and the benchmark baselines at the new HEAD (and say so in the fi
   1. **Submodule path.**
      - master: `py_ballisticcalc.exts/py_ballisticcalc_exts/external/bclibc` @409672c [r2: pbc-c8b already at ce9aa77];
      - cabi: `bclibc` @e0f9da2 (`.gitmodules` of both [V]).
-     - Keep `bclibc` at its current gitlink first (later `$BC_SHA`). [r2] r1 said 409672c; on pbc-c8b the gitlink is now **ce9aa77** (`git ls-tree HEAD`, [V57]); [r3] the v3 base is 57bc92f ([DECIDED: Q1 = A, 2026-12-03, by the orchestrator under the user's delegation]): the py repin target is the head of `fix/ridder-zero-fixes` that holds the v3 work, not ce9aa77. Delete the external path and its `.gitmodules` entry.
+     - Keep `bclibc` at its current gitlink first (later `$BC_SHA`). [r2] r1 said 409672c; on pbc-c8b the gitlink is now **ce9aa77** (`git ls-tree HEAD`, [V57]); [r3] the v3 base is 57bc92f ([DECIDED: audit Q1 = A, 2026-12-03, by the orchestrator under the user's delegation]): the py repin target is the head of `fix/ridder-zero-fixes` that holds the v3 work, not ce9aa77. Delete the external path and its `.gitmodules` entry.
      - Fix every reference to it: `examples/tiny_bclibc_ctypes/CMakeLists.txt:12-14` [V] and the setup.py sources.
   2. **CI path filters.**
      - `tests-exts.yml:28,44` uses `"bclibc/**"` [V]. That glob never matches a submodule bump: the changed path is the gitlink `bclibc` itself. Use `"bclibc"`, as `tests-ctypes.yml:29,45` already does [V].
@@ -1199,7 +1199,7 @@ Q1-Q5 block the bclibc header. Q6-Q13 block the exts wrapper. Q14 blocks ctypes.
 - Recommendation: keep old, and document it.
 - Otherwise: a lock costs about 20-50 ns per call [INF], makes shared engines safe, and goes beyond old.
 
-**Q13. The benchmark baseline for the gate: OLD (cf13f5e, unfixed bclibc; R19), or FIX (the old architecture on 409672c)?** [r3: **FIX on bclibc 57bc92f** ([DECIDED: Q2 = A, 2026-12-03, by the orchestrator under the user's delegation] and [DECIDED: Q1 = A, 2026-12-03, by the orchestrator under the user's delegation]).]
+**Q13. The benchmark baseline for the gate: OLD (cf13f5e, unfixed bclibc; R19), or FIX (the old architecture on 409672c)?** [r3: **FIX on bclibc 57bc92f** ([DECIDED: audit Q2 = A, 2026-12-03, by the orchestrator under the user's delegation] and [DECIDED: audit Q1 = A, 2026-12-03, by the orchestrator under the user's delegation]).]
 - Decision [r3]: the gate is FIX-on-57bc92f against v3 (the old exts architecture and the v3 wrapper on the same core), plus the A/A control; OLD cf13f5e is reported alongside as information.
 - Why: gating on OLD would charge the ABI with the cost of the zero, Hermite and filter fixes; gating on FIX separates the two. A slowdown the fixes introduced is a separate, reported number (FIX vs OLD), not hidden.
 

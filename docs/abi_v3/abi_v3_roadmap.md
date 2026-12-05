@@ -26,8 +26,8 @@ Work stays in that branch (user decision 2026-11-25); the ABI diff is the range 
 
 ## Phase 2. Header, types, enums, structs, layout tests (BC2)
 - Goal: the v3 header with enums as `int32_t` values, hand-padded structs, `get_layout` plus macro, `_Static_assert` TU; v2 declarations still present.
-- Files: `include/bclibc/ffi/bclibc_ffi.h`, `src/ffi/` layout generator `layout_gen.py` output, `tests/test_ffi_layout.c` (C99 `-Wall -Wextra -pedantic`), enum `static_assert`s.
-- Gate: G-bit (header only, no behaviour), `test_ffi_layout.c`, G-ctest, G-tiny. Header text carries the decided notes: verbatim messages (Q3), aim clobbering (Q5), finite-math note, default gravity text.
+- Files: `include/bclibc/ffi/bclibc_ffi_v3.h` (the v3 header, next to the v2 header while both exist: the type names collide; phase 5 folds it into `bclibc_ffi.h`), `src/ffi/bclibc_ffi_v3.cpp` (the layout table, written as `sizeof`/`offsetof` expressions; no generator), `tests/test_ffi_layout.c` (C99 `-Wall -Wextra -pedantic`), enum value checks.
+- Gate: G-bit (header only, no behaviour), `test_ffi_layout.c`, G-ctest, G-tiny. Header text carries the decided notes: verbatim messages (audit Q3), aim clobbering (audit Q5), finite-math note, default gravity text.
 - Tests first: a test-writer agent writes `test_ffi_layout.c` and the oracle skeleton before the implementer. Agent: implementer, medium; independent reviewer on the header against plan 1.
 - Risk: **medium**: the header is the contract of six consumers; a late change repeats a regenerate/rebuild/retest in each (R1). Mitigated by the phase 1 result and a reviewer who re-derives 1.9 from the old sources.
 - **Freeze point:** the header is frozen only after phase 1 passed and the orchestrator has told the user. No push.
