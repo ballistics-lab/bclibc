@@ -34,6 +34,11 @@ Speed: every wrapper is checked A/A against its previous build (no performance l
 - mkdocs notes of `docs_todo.md`; `mkdocs build` has not been verified (not installed).
 - CHANGELOG `[3.0.0]` (unreleased, no tag), README, header docs.
 
+- py-ballisticcalc: when all stages are finished, update every document that became outdated (user decision): `docs/`
+  (concepts, engines, benchmarks, units, API pages), README, CHANGELOG, docstrings and `.pyi`/type stubs, `EngineProtocol` docs,
+  the exts/ctypes/tiny READMEs, and the pinned-submodule notes. Check each page against the final behaviour (exact constants,
+  Hermite interpolation, cant model and max-range bracket, protocol with 8 methods, ABI v3 exts, message prefixes), then `mkdocs build`.
+
 ## 4. Open tails (only if the maintainer asks)
 - C41: Euler dense `get_at` velocity/mach differs from the Hermite row (2 xfail).
 - Lofted bracket: Python clips to the reachable elevation, the core does not (no result difference).

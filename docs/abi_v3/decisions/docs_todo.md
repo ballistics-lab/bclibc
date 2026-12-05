@@ -57,3 +57,6 @@ Resolves item (f) of 2026-11-27 (the five open questions of plan_v3/gap_audit.md
 - Q3 = wrappers strip: the ABI returns the core message verbatim; each wrapper strips "Value error (" / "Runtime error (" (pbc-c8b strip_core_decoration rule).
 - Q4 = drop _test_engine.pyx (CythonEngineTestHarness); test_python_parity.py and test_memory_leak.py re-expressed through stateless helpers and the public engine API; per-Mach C_d and atmosphere density checks move to bclibc C++ tests; symbol count stays 45. Consequence: _test_helpers.pyx shrinks to make_base_traj_data (same _this.shot dependency; confirm).
 - Q5 = document only: search ops overwrite the engine's shot aim (barrel_elevation, plus barrel_azimuth with a cant), as C++; no save/restore in the ABI.
+
+## Added (user decision)
+After all stages are finished, py-ballisticcalc needs a full pass over every outdated document (docs/, README, CHANGELOG, docstrings, stubs, EngineProtocol docs, exts/ctypes/tiny READMEs, submodule pin notes), then mkdocs build. See after_abi_v3.md section 3.
