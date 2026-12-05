@@ -62,6 +62,54 @@ target_compile_features(bclibc_test_ffi_fixed_stats PRIVATE cxx_std_17)
 
 add_test(NAME bclibc_test_ffi_fixed_stats COMMAND bclibc_test_ffi_fixed_stats)
 
+# ---------------------------------------------------------------------------------------------------------------------
+# ABI v3 header contract (roadmap phase 2, plan 4.3). Written BEFORE the v3 header: these targets do not compile, and the
+# header-text test fails, until include/bclibc/ffi/bclibc_ffi.h carries the v3 section. That is expected (red first).
+#
+#   BCLIBCFFI_TEST_HEADER  the header the v3 tests include (one place to change if the v3 declarations move)
+#   test_ffi_layout.c      pure C99, -Wall -Wextra -pedantic -Werror: every offset, size, member type and enum value of
+#                          plan 1.3/1.4, and get_layout() against offsetof()
+#   test_ffi_engine.cpp    oracle skeleton: the 45 signatures of plan 1.5 at compile time; phase 3 adds the oracle
+#   check_ffi_v3_header.cmake  header text: 45 symbols, no ERR_GENERIC in the v3 section, no removed v2 types
+# ---------------------------------------------------------------------------------------------------------------------
+set(BCLIBCFFI_V3_HEADER_REL "bclibc/ffi/bclibc_ffi.h")
+set(BCLIBCFFI_V3_HEADER "${BCLIBC_INCLUDE_DIR}/${BCLIBCFFI_V3_HEADER_REL}")
+
+include(CheckLanguage)
+check_language(C)
+if(CMAKE_C_COMPILER)
+    enable_language(C)
+
+    add_executable(bclibc_test_ffi_layout test_ffi_layout.c)
+    target_link_libraries(bclibc_test_ffi_layout PRIVATE bclibc_ffi)
+    target_include_directories(bclibc_test_ffi_layout PRIVATE "${BCLIBC_INCLUDE_DIR}")
+    target_compile_definitions(bclibc_test_ffi_layout PRIVATE "BCLIBCFFI_TEST_HEADER=\"${BCLIBCFFI_V3_HEADER_REL}\"")
+    # C99 proper: no GNU extensions, so the header is proven to be plain C99 (the C test uses no _Static_assert).
+    set_target_properties(bclibc_test_ffi_layout PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    if(MSVC)
+        target_compile_options(bclibc_test_ffi_layout PRIVATE /W4 /WX)
+    else()
+        target_compile_options(bclibc_test_ffi_layout PRIVATE -Wall -Wextra -pedantic -Werror)
+    endif()
+    add_test(NAME bclibc_test_ffi_layout COMMAND bclibc_test_ffi_layout)
+    set_tests_properties(bclibc_test_ffi_layout PROPERTIES TIMEOUT 60)
+else()
+    message(WARNING "No C compiler: bclibc_test_ffi_layout (the ABI v3 C99 layout test) is not built")
+endif()
+
+add_executable(bclibc_test_ffi_engine test_ffi_engine.cpp)
+target_link_libraries(bclibc_test_ffi_engine PRIVATE bclibc_ffi)
+target_include_directories(bclibc_test_ffi_engine PRIVATE "${BCLIBC_INCLUDE_DIR}")
+target_compile_definitions(bclibc_test_ffi_engine PRIVATE "BCLIBCFFI_TEST_HEADER=\"${BCLIBCFFI_V3_HEADER_REL}\"")
+target_compile_features(bclibc_test_ffi_engine PRIVATE cxx_std_17)
+add_test(NAME bclibc_test_ffi_engine COMMAND bclibc_test_ffi_engine)
+set_tests_properties(bclibc_test_ffi_engine PROPERTIES TIMEOUT 300)
+
+add_test(NAME bclibc_ffi_v3_header_text
+    COMMAND ${CMAKE_COMMAND} -DHEADER=${BCLIBCFFI_V3_HEADER}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_v3_header.cmake")
+set_tests_properties(bclibc_ffi_v3_header_text PROPERTIES TIMEOUT 60)
+
 # The zero angle of a target closer than about twice the sight height: the shot fired with it must reach the line of
 # sight (C ABI and C++ core), and the zero of every farther target is unchanged (recorded values).
 # One binary holds both the C ABI layer (compiled in, not linked as the shared library) and the C++ core it wraps:
@@ -400,7 +448,9 @@ if(WIN32)
     foreach(_t
         bclibc_test_ffi_adaptive
         bclibc_test_zero_limits
-        bclibc_test_ffi_fixed_stats)
+        bclibc_test_ffi_fixed_stats
+        bclibc_test_ffi_layout
+        bclibc_test_ffi_engine)
         if(TARGET ${_t})
             list(APPEND _ffi_dll_tests ${_t})
         endif()
