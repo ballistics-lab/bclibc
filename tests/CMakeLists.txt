@@ -72,7 +72,9 @@ add_test(NAME bclibc_test_ffi_fixed_stats COMMAND bclibc_test_ffi_fixed_stats)
 #   test_ffi_engine.cpp    oracle skeleton: the 45 signatures of plan 1.5 at compile time; phase 3 adds the oracle
 #   check_ffi_v3_header.cmake  header text: 45 symbols, no ERR_GENERIC in the v3 section, no removed v2 types
 # ---------------------------------------------------------------------------------------------------------------------
-set(BCLIBCFFI_V3_HEADER_REL "bclibc/ffi/bclibc_ffi.h")
+# Phases 2 to 4: the v3 declarations live in bclibc_ffi_v3.h next to the v2 header (the type names collide). Phase 5 folds
+# them into bclibc_ffi.h and this line goes back to "bclibc/ffi/bclibc_ffi.h".
+set(BCLIBCFFI_V3_HEADER_REL "bclibc/ffi/bclibc_ffi_v3.h")
 set(BCLIBCFFI_V3_HEADER "${BCLIBC_INCLUDE_DIR}/${BCLIBCFFI_V3_HEADER_REL}")
 
 include(CheckLanguage)
