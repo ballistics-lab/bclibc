@@ -48,3 +48,7 @@ C40   DONE in py 6959497 (2026-11-27) BaseTrajData.interpolate: bclibc 58c3172 (
 C41   OPEN (2026-11-27) Euler dense get_at velocity/mach differs from the Hermite row (xfail test_dense_get_at_every_attribute_equals_hermite_row, also in pure Python Euler); root cause being investigated (diagnosis agent running).
 
 ABI v3 decisions 2026-12-03 (see docs_todo.md block of the same name and plan_v3/abi_v3_plan_r3.md): baseline bclibc 57bc92f (Q1=A); parity gate = FIX on 57bc92f, OLD cf13f5e informative with a per-row allowlist keyed by the C-ids above (Q2=A); wrappers strip message decoration (Q3); _test_engine.pyx dropped (Q4); search ops' shot-aim overwrite documented only (Q5). The C-ids FIXED above (C0..C14, C17, C26, C37, C38, C40) are the allowlist rows of the OLD-vs-FIX diff.
+
+## ABI v3 header contract decisions (phase 2 close)
+- `BCLIBCFFI_get_tolerances` on a non-adaptive engine returns `BCLIBCFFI_ERR_INVALID_ARGUMENT` (symmetric with `set_tolerances`). Decided by the user.
+- `BCLIBCFFI_get_version` stays the `git describe` of the build. The "starts with MAJOR.MINOR.PATCH" guarantee holds once the maintainer tags `v3.0.0`; the tag is created only when the maintainer decides (never by an agent). Until then an untagged build reports the describe of the previous tag, and consumers must not rely on the prefix. The numeric ABI version is `BCLIBCFFI_ABI_VERSION_*`. Decided by the user.
