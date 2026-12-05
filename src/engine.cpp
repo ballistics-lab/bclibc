@@ -932,6 +932,16 @@ namespace bclibc
     {
         // Block access to engine if it is needed for integration
         std::lock_guard<BCLIBC_Mutex> lock(this->engine_mutex);
+
+        // A non-finite bound (NaN or +-Inf) is rejected for every look angle and cant, with the error of a failed
+        // integration (the text of the EssentialTerminators check): it used to be swallowed by the cant clip (fmin/fmax
+        // drop a NaN), and by a downhill or near-vertical shot, and answer a range of 0 ft.
+        if (!std::isfinite(low_angle_deg) || !std::isfinite(high_angle_deg))
+        {
+            return BCLIBC_Error{BCLIBC_SolverRuntimeError{
+                "Non-finite integration state (NaN or Inf in position or velocity): check the shot, atmosphere and configuration inputs"}};
+        }
+
         const auto gravity_result = this->check_gravity();
         if (has_error(gravity_result)) return gravity_result.error();
 

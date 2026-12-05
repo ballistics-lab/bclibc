@@ -2296,6 +2296,13 @@ static inline void tiny_bclibc__set_error(const char *msg)
             tiny_bclibc__set_error("tiny_bclibc_find_max_range: NULL argument");
             return TINY_BCLIBC_ERR_INVALID_ARG;
         }
+        /* a non-finite bound (NaN or Inf) is an error for every look angle and cant, as in bclibc: the downhill "no crossing"
+         * answer and the cant clip would otherwise swallow it and report 0 ft. (x - x is 0 for a finite x.) */
+        if (!((low_deg - low_deg) == REAL_C(0.0)) || !((high_deg - high_deg) == REAL_C(0.0)))
+        {
+            tiny_bclibc__set_error("non-finite integration state (NaN or Inf): check the shot, atmosphere and configuration inputs");
+            return TINY_BCLIBC_ERR_RUNTIME;
+        }
         TINY_BCLIBC_ShotProps p = *props;
         (void)tiny_bclibc__lift_limits_if_downhill(&p); /* p is a copy: nothing to restore */
 

@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cMinimumAltitude`. `tiny_bclibc_find_zero_angle` / `tiny_bclibc_find_zero_point` are unchanged (Newton first, as `zero_angle_with_fallback`).
   The identity test compares both pairs with bclibc, including a start below the altitude limit.
 
+### Fixed
+- `find_max_range` (`bclibc` and `tiny_bclibc`) rejects a non-finite (NaN or infinite) angle bound for every look angle and cant, with the
+  non-finite-state `SolverRuntimeError` ("Non-finite integration state ..."; tiny: `TINY_BCLIBC_ERR_RUNTIME`). The cant clip (`fmin`/`fmax` drop a
+  NaN), the downhill "no crossing" answer and the near-vertical shortcut used to swallow such a bound and answer a range of 0 ft. Finite empty or
+  reversed brackets (`(0, 0)`, `(-5, -1)`) still answer 0 ft without an error.
+
 ### Changed
 - **The rounded physical constants are exact (`bclibc` and `tiny_bclibc`; `py_ballisticcalc` mirrors the same values).** The standard gravity
   `BCLIBC_cGravityImperial` / `TINY_BCLIBC_GRAVITY_IMPERIAL` was the rounded `32.17405` ft/s^2 and is now `9.80665 / 0.3048`

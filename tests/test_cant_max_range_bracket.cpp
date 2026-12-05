@@ -155,6 +155,18 @@ static int32_t max_range(const BCLIBCFFI_Shot &shot, BCLIBCFFI_MaxRangeResult *m
     return BCLIBCFFI_find_max_range_shot(&shot, 0.0, 90.0, mr, err);
 }
 
+static int32_t max_range_bounds(const BCLIBCFFI_Shot &shot, double lo, double hi, BCLIBCFFI_MaxRangeResult *mr, BCLIBCFFI_Error *err)
+{
+    std::memset(mr, 0, sizeof *mr);
+    std::memset(err, 0, sizeof *err);
+    if (is_adaptive(shot.method))
+    {
+        BCLIBCFFI_StepStats st{0, 0};
+        return BCLIBCFFI_find_max_range_adaptive_shot(&shot, shot.method, kTol, kTol, lo, hi, mr, &st, err);
+    }
+    return BCLIBCFFI_find_max_range_shot(&shot, lo, hi, mr, err);
+}
+
 static double range_at(const BCLIBCFFI_Shot &shot_in, double elevation)
 {
     // a downhill shot needs the limits that end a shot short lifted (the max-range search lifts them itself)
@@ -236,11 +248,53 @@ static void test_max_range_scan()
         }
 }
 
+// A non-finite bound is an error for every look angle and cant (the cant clip, the downhill and the near-vertical paths used
+// to swallow it and answer 0 ft); a finite degenerate or reversed bracket is not.
+static void test_non_finite_bounds()
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const double bounds[][2] = {{nan, 90.0}, {0.0, nan}, {0.0, inf}, {-inf, 90.0}, {nan, nan}};
+    for (double look : {0.0, -10.0, 10.0, 90.0})
+        for (double cant : {0.0, 45.0})
+            for (const auto &b : bounds)
+            {
+                const BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, look, cant);
+                BCLIBCFFI_MaxRangeResult mr;
+                BCLIBCFFI_Error err;
+                const int32_t rc = max_range_bounds(shot, b[0], b[1], &mr, &err);
+                if (rc == BCLIBCFFI_OK)
+                    std::fprintf(stderr, "look %g cant %g (%g,%g): no error, %g ft\n", look, cant, b[0], b[1], mr.max_range_ft);
+                CHECK(rc != BCLIBCFFI_OK);
+                CHECK(std::strstr(err.message, "Non-finite integration state") != nullptr);
+            }
+    // the adaptive entry takes the same check
+    {
+        const BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_DORMAND_PRINCE, -10.0, 45.0);
+        BCLIBCFFI_MaxRangeResult mr;
+        BCLIBCFFI_Error err;
+        CHECK(max_range_bounds(shot, 0.0, nan, &mr, &err) != BCLIBCFFI_OK);
+    }
+    // finite degenerate and reversed brackets still answer (0 ft for (0, 0) and (-5, -1): no reachable arc), without an error
+    const double finite[][2] = {{0.0, 0.0}, {-5.0, -1.0}, {90.0, 0.0}};
+    for (const auto &b : finite)
+    {
+        const BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, 0.0, 0.0);
+        BCLIBCFFI_MaxRangeResult mr;
+        BCLIBCFFI_Error err;
+        const int32_t rc = max_range_bounds(shot, b[0], b[1], &mr, &err);
+        CHECK(rc == BCLIBCFFI_OK);
+        if (b[0] <= b[1] && b[1] <= 0.0 && rc == BCLIBCFFI_OK)
+            CHECK(mr.max_range_ft == 0.0);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_print = argc > 1 && std::strcmp(argv[1], "--print") == 0;
     test_close_zero_cant60();
     test_max_range_scan();
+    test_non_finite_bounds();
     if (failures)
     {
         std::fprintf(stderr, "%d failure(s)\n", failures);

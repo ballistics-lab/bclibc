@@ -147,6 +147,34 @@ namespace
                                 best_e * 180.0 / kPi);
             }
     }
+
+    // A non-finite bound is an error for every look angle and cant (the cant clip used to swallow an Inf); finite degenerate or
+    // reversed brackets still answer.
+    void test_non_finite_bounds()
+    {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+        const double bounds[][2] = {{nan, 90.0}, {0.0, nan}, {0.0, inf}, {-inf, 90.0}, {nan, nan}};
+        for (double look : {0.0, -10.0, 10.0})
+            for (double cant : {0.0, 45.0})
+                for (const auto &b : bounds)
+                {
+                    TINY_BCLIBC_ShotProps props;
+                    CHECK(make_props(&props, look, cant) == TINY_BCLIBC_OK, "build");
+                    real_t range = 0, angle = 0;
+                    const int rc = tiny_bclibc_find_max_range(&props, static_cast<real_t>(b[0]), static_cast<real_t>(b[1]), &range, &angle);
+                    CHECK(rc == TINY_BCLIBC_ERR_RUNTIME, "look %g cant %g (%g,%g) rc=%d", look, cant, b[0], b[1], rc);
+                }
+        const double finite[][2] = {{0.0, 0.0}, {-5.0, -1.0}};
+        for (const auto &b : finite)
+        {
+            TINY_BCLIBC_ShotProps props;
+            CHECK(make_props(&props, 0.0, 0.0) == TINY_BCLIBC_OK, "build");
+            real_t range = 1, angle = 0;
+            const int rc = tiny_bclibc_find_max_range(&props, static_cast<real_t>(b[0]), static_cast<real_t>(b[1]), &range, &angle);
+            CHECK(rc == TINY_BCLIBC_OK && range == 0, "finite (%g,%g) rc=%d range %g", b[0], b[1], rc, static_cast<double>(range));
+        }
+    }
 } // namespace
 
 int main(int argc, char **argv)
@@ -154,6 +182,7 @@ int main(int argc, char **argv)
     g_print = argc > 1 && std::strcmp(argv[1], "--print") == 0;
     test_close_zero_cant60();
     test_max_range_scan();
+    test_non_finite_bounds();
     if (g_failures)
     {
         std::printf("%d failure(s)\n", g_failures);
