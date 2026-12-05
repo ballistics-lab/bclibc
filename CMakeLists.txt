@@ -132,7 +132,10 @@ set_target_properties(bclibc_core PROPERTIES
 # ============================================================================
 # 2. Target: FFI wrapper (Shared Library)
 # ============================================================================
-add_library(bclibc_ffi SHARED "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp")
+# bclibc_ffi_v3.cpp: the ABI v3 side (layout table now; the engine API in later phases). It never includes the v2 header.
+add_library(bclibc_ffi SHARED
+    "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp"
+    "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi_v3.cpp")
 
 # Add generated folder to include paths for FFI
 target_include_directories(bclibc_ffi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
