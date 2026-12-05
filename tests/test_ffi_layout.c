@@ -420,6 +420,8 @@ static int expected_n = 0;
 #define BC_EXPECTED_FIELD_COUNT 97
 BC_STATIC_ASSERT(BCLIBCFFI_LAYOUT_FIELD_COUNT == BC_EXPECTED_FIELD_COUNT);
 BC_STATIC_ASSERT(BCLIBCFFI_LAYOUT_FIELD_COUNT > 0 && BCLIBCFFI_LAYOUT_FIELD_COUNT <= BC_MAX_LAYOUT);
+/* The version of the interface (the layout above is version 3.0.0; a layout change is a major bump). */
+BC_STATIC_ASSERT(BCLIBCFFI_ABI_VERSION_MAJOR == 3 && BCLIBCFFI_ABI_VERSION_MINOR == 0 && BCLIBCFFI_ABI_VERSION_PATCH == 0);
 
 static void build_expected_layout(void)
 {

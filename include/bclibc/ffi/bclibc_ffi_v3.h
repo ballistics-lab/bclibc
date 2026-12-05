@@ -10,14 +10,37 @@
  * Only the layout (`BCLIBCFFI_get_layout`) is implemented in the library so far; every other function declared here is
  * a contract that the later phases implement.
  *
+ * What is frozen, and when
+ * ------------------------
+ * The CONTENT of this header (types, layouts, enum values, signatures, documented behaviour) is frozen at the end of
+ * phase 2. The SYMBOL BINDING is frozen at the end of phase 5, not before: four exported names, `get_layout`,
+ * `base_traj_interpolate`, `interpolate_2pt` and `interpolate_trajectory_data`, are mapped onto `BCLIBCFFI_v3_*` names
+ * while the v2 API exists (see the COEXISTENCE note below) and take their final names only when this text is folded into
+ * `bclibc_ffi.h` (phase 5). No consumer may bind to this library (dlsym, ctypes, ffigen, a wasm export table) before
+ * then; consumers start after phase 5.
+ *
+ * Versioning and growth
+ * ---------------------
+ * `BCLIBCFFI_ABI_VERSION_MAJOR/MINOR/PATCH` (3.0.0) are the version of this interface. `BCLIBCFFI_get_version()` returns
+ * a string that STARTS WITH "MAJOR.MINOR.PATCH" of the ABI (the build may append a suffix, for example a git describe
+ * tail); a wrapper compares the prefix, not the whole string. Policy:
+ *  - structs never grow and have no reserved tails: a member is never added to, removed from, moved in or resized in an
+ *    existing struct. New data arrives as a new function or a new struct. A layout change is an ABI MAJOR bump.
+ *  - new enum values and new status codes may be added in a minor version: a consumer must treat an unknown value of
+ *    any enum (status, termination reason, flag bit, key) defensively, never as undefined behaviour.
+ *  - the `reserved*` members are padding for the layout rule below, not room for growth.
+ *
  * Rules of the whole interface
  * ----------------------------
  *  - Enums are `typedef enum` value lists only. Every member and every parameter that carries one is an `int32_t`,
  *    because the size of an enum is implementation-defined for ctypes, ffigen and wasm.
  *  - Counts and indices are `int32_t`, never 64-bit or `size_t` types (a 64-bit parameter becomes BigInt in JS).
  *  - Layout: every struct is padded by hand with `int32_t reserved*` members, so no padding is inserted between or
- *    before members. In every struct the doubles come first, then the `int32_t` members, then the pointers. Offsets are
- *    therefore the same on x86_64, aarch64, i386 (where a double inside a struct is aligned to 4), and wasm32. Only the
+ *    before members. Every `double` member, nested structs included, sits at an offset that is a multiple of 8 (the
+ *    members are not always ordered doubles first: `BCLIBCFFI_Config`, `BCLIBCFFI_Error`, `BCLIBCFFI_ZeroInit` and
+ *    `BCLIBCFFI_ZeroPointResult` have `int32_t` members before or between doubles), and the pointers of a struct come
+ *    last. Offsets are therefore the same on x86_64, aarch64, i386 (where a double inside a struct is aligned to 4), and
+ *    wasm32. Only the
  *    offsets of pointer members and the size of a struct that holds pointers depend on the pointer size and on the
  *    alignment of double (`BCLIBCFFI_Shot`: 176 bytes with 8-byte pointers; 168 on wasm32, ARM32 and MSVC x86, where
  *    the compiler adds 4 bytes of TAIL padding after the 4-byte `winds` pointer because double is 8-aligned; 164 on
@@ -26,8 +49,9 @@
  *    NULL; only the return value then reports the failure. Every other pointer parameter is non-NULL unless it is
  *    marked nullable; a NULL one gives BCLIBCFFI_ERR_INVALID_ARGUMENT with the message "<function>: NULL argument".
  *  - Out-parameters are written only on BCLIBCFFI_OK, except where a function says otherwise.
- *  - No function aborts or throws. An out-of-memory condition is reported only by the two `*_create` functions
- *    (BCLIBCFFI_ERR_RUNTIME).
+ *  - No function throws (the library is built without exceptions). An out-of-memory condition is reported only by the
+ *    two `*_create` functions (BCLIBCFFI_ERR_RUNTIME); an allocation failure inside `integrate`, `traj_seq_append` or
+ *    `set_shot` (a growing vector) may terminate the process.
  *  - The library has no global mutable state.
  *
  * Finite-math builds only
@@ -67,6 +91,11 @@
 #endif
 
 #include <stdint.h>
+
+/** The version of this interface (see "Versioning and growth" above). */
+#define BCLIBCFFI_ABI_VERSION_MAJOR 3
+#define BCLIBCFFI_ABI_VERSION_MINOR 0
+#define BCLIBCFFI_ABI_VERSION_PATCH 0
 
 // ============================================================================
 // Symbol visibility (as in v2)
@@ -231,7 +260,13 @@ extern "C"
     // Structs. Every member is listed; the `reserved*` members are padding and are written as 0.
     // ============================================================================
 
-    /** One accepted integration step (64 bytes). Position in ft (x downrange, y height, z windage), velocity in ft/s. */
+    /**
+     * One accepted integration step (64 bytes). Position in ft (x downrange, y height, z windage), velocity in ft/s.
+     * `mach` is the LOCAL SPEED OF SOUND in ft/s at the step's altitude (the "Mach 1" speed), NOT a Mach number
+     * (contrast `BCLIBCFFI_TrajectoryData.mach`). `BCLIBCFFI_INTERP_KEY_MACH` therefore searches and interpolates the
+     * speed of sound. A step that a caller builds by hand and passes to `trajectory_data_from_base` may carry
+     * `mach == 0`: the speed of sound is then computed from the altitude `py`.
+     */
     typedef struct BCLIBCFFI_BaseTrajData
     {
         double time; /**< s */
@@ -246,7 +281,8 @@ extern "C"
 
     /**
      * One record of a trajectory (128 bytes on every target; `reserved` removes the i386 124/128 difference).
-     * Units are those of the member names: feet, ft/s, radians, ft-lb, pounds.
+     * Units are those of the member names: feet, ft/s, radians, ft-lb, pounds. `mach` is a Mach number (speed over the
+     * local speed of sound), unlike `BCLIBCFFI_BaseTrajData.mach`.
      */
     typedef struct BCLIBCFFI_TrajectoryData
     {
@@ -312,13 +348,19 @@ extern "C"
         double cMinimumAltitude; /**< ft */
     } BCLIBCFFI_Config;
 
-    /** A wind segment (32 bytes). */
+    /**
+     * A wind segment (32 bytes). Segments are listed in order of `until_distance_ft`; the wind of a segment applies up to
+     * its `until_distance_ft` (the downrange x of the trajectory, in feet), and beyond the last segment there is no wind.
+     * `direction_from_rad` is the direction the wind comes FROM, in radians, as the core converts it: the wind vector is
+     * `(velocity_fps * cos(direction), 0, velocity_fps * sin(direction))` in the (x downrange, y up, z windage) frame, so
+     * 0 is a tailwind (blowing downrange) and pi/2 is a wind that blows toward +z.
+     */
     typedef struct BCLIBCFFI_Wind
     {
         double velocity_fps;
         double direction_from_rad;
         double until_distance_ft;
-        double max_distance_ft; /**< Sentinel for the last segment (the core's cMaxWindDistanceFeet). */
+        double max_distance_ft; /**< Stored by the core's wind segment and not read by any computation: it has no effect. Pass any value. */
     } BCLIBCFFI_Wind;
 
     /**
@@ -329,6 +371,10 @@ extern "C"
      * conversion did, which passed 0 and let the core compute it). Member names are those of v2 and of the core's shot.
      *
      * The pointers (`mach_data`, `cd_data`, `winds`) are borrowed for the duration of `BCLIBCFFI_engine_set_shot` only.
+     *
+     * Drag table (the caller's responsibility, not checked beyond the count: parity with the previous extensions):
+     * `mach_data` strictly increasing and finite, `cd_data` finite, and `bc > 0`. A table that breaks this gives an
+     * unspecified result (a failed or non-finite integration at best).
      *
      * Aim: `barrel_elevation_rad` and `barrel_azimuth_rad` are read by `integrate` and `find_apex`. The search
      * operations OVERWRITE them in the engine (see the aim note at BCLIBCFFI_engine_integrate); with
@@ -342,11 +388,11 @@ extern "C"
         double length_inch;
         double muzzle_velocity_fps;
         double sight_height_ft;
-        double twist_inch;
+        double twist_inch; /**< barrel twist in inches per turn; the SIGN is the twist direction: > 0 right-hand (spin drift toward +z), < 0 left-hand (toward -z), 0 = no spin drift */
         double temp_c;
         double pressure_hpa; /**< <= 0 is a vacuum: zero density, drag-free flight. NaN is not a vacuum: it gives BCLIBCFFI_ERR_SOLVER_RUNTIME. */
         double altitude_ft;
-        double humidity; /**< fraction (0..1) or percent, as the core reads it */
+        double humidity; /**< relative humidity: a value <= 1.0 is a fraction, a value > 1.0 is read as a percent (and divided by 100) */
         double look_angle_rad;
         double barrel_elevation_rad;
         double barrel_azimuth_rad;
@@ -418,7 +464,10 @@ extern "C"
     /** The layout table of `BCLIBCFFI_get_layout` has this many values. */
 #define BCLIBCFFI_LAYOUT_FIELD_COUNT 97
 
-    /** The library version: a static string, never freed. */
+    /**
+     * The library version: a static string, never freed. It starts with "MAJOR.MINOR.PATCH" of the ABI
+     * (BCLIBCFFI_ABI_VERSION_*), optionally followed by a build suffix (for example a git describe tail).
+     */
     BCLIBC_API const char *BCLIBCFFI_get_version(void);
 
     /**
@@ -450,10 +499,13 @@ extern "C"
     /**
      * Installs the integrate function (fixed methods) or a fresh integrator held in the engine (adaptive methods,
      * tolerances 1e-6 / 1e-6); NONE empties it. An unknown value gives BCLIBCFFI_ERR_INVALID_ARGUMENT and leaves the engine unchanged.
+     * Every call with an adaptive method builds a fresh integrator, so it RESETS the tolerances to 1e-6 / 1e-6 (also when
+     * the method is the one already set): call `BCLIBCFFI_engine_set_tolerances` after `set_method`, not before. A
+     * `calc_step` that `set_shot` already resolved from the previous method is NOT recomputed (see `set_shot`).
      */
     BCLIBC_API int32_t BCLIBCFFI_engine_set_method(BCLIBCFFI_Engine *eng, int32_t method, BCLIBCFFI_Error *err);
 
-    /** The method value, or NONE for a NULL `eng`. */
+    /** The method value, or NONE for a NULL `eng` (a NULL engine and an engine whose method is NONE are indistinguishable here). */
     BCLIBC_API int32_t BCLIBCFFI_engine_get_method(const BCLIBCFFI_Engine *eng);
 
     // ============================================================================
@@ -469,8 +521,13 @@ extern "C"
     /**
      * Builds the engine's shot from `shot` (the core's shot conversion: PCHIP drag curve, Mach list, wind sock,
      * Miller stability coefficient). The caller's arrays are read during the call only. A `calc_step <= 0` or NaN needs
-     * `set_config` first (BCLIBCFFI_ERR_LOGIC otherwise). On failure the previous shot is kept. A drag table of fewer
+     * `set_config` first (BCLIBCFFI_ERR_LOGIC otherwise). On failure the previous shot is kept (so does a failed
+     * `set_shot` leave the aim of the previous shot, including any aim a search overwrote). A drag table of fewer
      * than 2 points gives BCLIBCFFI_ERR_INVALID_ARGUMENT.
+     *
+     * A `calc_step` that is `<= 0` or NaN is resolved HERE, once, with the method and the config that are current at
+     * this moment (method default times `cStepMultiplier`; with the method NONE the RK4 default 0.0025 applies). A later `set_method` or `set_config` does NOT recompute it: call `set_shot` again after
+     * changing either.
      *
      * Input contract of the shot (checked here, before the core is called; each violation gives
      * BCLIBCFFI_ERR_INVALID_ARGUMENT and leaves the previous shot): `drag_table_size >= 2`; `mach_data` and `cd_data`
@@ -478,15 +535,24 @@ extern "C"
      */
     BCLIBC_API int32_t BCLIBCFFI_engine_set_shot(BCLIBCFFI_Engine *eng, const BCLIBCFFI_Shot *shot, BCLIBCFFI_Error *err);
 
-    /** Adaptive methods only (else BCLIBCFFI_ERR_INVALID_ARGUMENT); `rtol` first, then `atol`, each validated by the core. */
+    /**
+     * Adaptive methods only (else BCLIBCFFI_ERR_INVALID_ARGUMENT); `rtol` first, then `atol`, each validated by the core
+     * (`rtol` finite and > 0, `atol` finite and >= 0; an invalid `rtol` leaves both unchanged, an invalid `atol` leaves `rtol` already set).
+     * `set_method` resets them to 1e-6 / 1e-6.
+     */
     BCLIBC_API int32_t BCLIBCFFI_engine_set_tolerances(BCLIBCFFI_Engine *eng, double rtol, double atol, BCLIBCFFI_Error *err);
 
+    /** Adaptive methods only: on a fixed method or NONE the core holds no tolerances and this returns BCLIBCFFI_ERR_INVALID_ARGUMENT, as `set_tolerances` does. */
     BCLIBC_API int32_t BCLIBCFFI_engine_get_tolerances(const BCLIBCFFI_Engine *eng, double *rtol, double *atol, BCLIBCFFI_Error *err);
 
     /** Live values: `integration_step_count` of the last integration (any operation), accepted/rejected of the integrator's last run. */
     BCLIBC_API int32_t BCLIBCFFI_engine_get_step_stats(const BCLIBCFFI_Engine *eng, BCLIBCFFI_StepStats *out, BCLIBCFFI_Error *err);
 
-    /** The core's TrajectoryData::from_base(shot, raw, flag). Needs a shot. */
+    /**
+     * The core's TrajectoryData::from_base(shot, raw, flag). Needs a shot. `raw->mach` is the local speed of sound in
+     * ft/s (see BCLIBCFFI_BaseTrajData); a value of exactly 0 is "not given" and the speed of sound is computed from the
+     * altitude `raw->py`, so the record's Mach number is `|v| / that speed`.
+     */
     BCLIBC_API int32_t BCLIBCFFI_engine_trajectory_data_from_base(const BCLIBCFFI_Engine *eng, const BCLIBCFFI_BaseTrajData *raw,
                                                                   int32_t flag, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err);
 
@@ -509,6 +575,17 @@ extern "C"
     // reuses an engine must call `set_shot` again before an `integrate` that follows a search. With `cant_angle_rad != 0`
     // the search operations ignore `Shot.barrel_azimuth_rad`, and the angle they return is the total elevation of the
     // vertical plane (equal to the shot's elevation only up to rounding).
+    //
+    // After an error. The engine stays usable after any error. A failed search may have left its last probe angle in the
+    // aim (above); a failed `set_shot` keeps the previous shot untouched.
+    //
+    // Zero-search parameters. `distance_ft` is the SLANT distance along the line of sight (target x = distance cos(look),
+    // y = distance sin(look)), not the horizontal one. `apex_is_max_range_rad`: a look angle within this many radians
+    // of vertical (90 degrees) is treated as a vertical shot, whose "zero" is its apex (the answer is the look angle,
+    // or OUT_OF_RANGE if the apex is below the target); the Python reference's value is 0.0003. `allowed_zero_error_ft`:
+    // a `distance_ft` shorter than this is not aimed (the look angle is returned), and it is the acceptable range
+    // error along the line of sight when a zero search ends; the Python reference's value is 1e-2 (the constants
+    // `APEX_IS_MAX_RANGE_RADIANS` and `ALLOWED_ZERO_ERROR_FEET` of its base integration engine, which the extensions read).
     // ============================================================================
 
     /**
@@ -517,6 +594,11 @@ extern "C"
      * into the engine, valid until the next `integrate` on `eng` or its destroy, and is never freed by the caller; NULL
      * with a count of 0 when there are no rows. `*out_reason` is a BCLIBCFFI_TerminationReason. `dense` (nullable): the
      * accepted-step stream is APPENDED to the sequence in place, without a copy; on failure it may hold a partial stream.
+     *
+     * `range_limit_ft` is the horizontal x (downrange) at which the integration stops, in feet (not the slant range; the
+     * range limit is not tested before the third step). `range_step_ft` (feet of x) and `time_step` (seconds) are the
+     * intervals at which RECORDS are sampled into the output, not the integration step (that is `Shot.calc_step`): a
+     * value `<= 0` or NaN disables that sampling (a NaN `time_step` still flags the first row RANGE).
      */
     BCLIBC_API int32_t BCLIBCFFI_engine_integrate(BCLIBCFFI_Engine *eng, double range_limit_ft, double range_step_ft,
                                                   double time_step, int32_t filter_flags, BCLIBCFFI_TrajSeq *dense,
@@ -539,7 +621,14 @@ extern "C"
                                                               double apex_is_max_range_rad, double allowed_zero_error_ft,
                                                               BCLIBCFFI_ZeroInit *out, BCLIBCFFI_Error *err);
 
-    /** Golden-section search over [low_angle_deg, high_angle_deg]. */
+    /**
+     * Golden-section search of the maximum slant range over the elevations [low_angle_deg, high_angle_deg] (degrees).
+     * A bound that is NaN or infinite is rejected for every look angle and cant with BCLIBCFFI_ERR_SOLVER_RUNTIME and the
+     * message "Non-finite integration state (NaN or Inf in position or velocity): check the shot, atmosphere and
+     * configuration inputs" (the text of a non-finite integration). Finite brackets that are empty or reversed are not
+     * errors ((0, 0) and (-5, -1) answer 0 ft). With `cant_angle_rad != 0` the bracket is clipped to the elevations the
+     * canted frame can reach. A look angle within `apex_is_max_range_rad` of vertical answers the apex.
+     */
     BCLIBC_API int32_t BCLIBCFFI_engine_find_max_range(BCLIBCFFI_Engine *eng, double low_angle_deg, double high_angle_deg,
                                                        double apex_is_max_range_rad, BCLIBCFFI_MaxRangeResult *out,
                                                        BCLIBCFFI_Error *err);
@@ -553,7 +642,11 @@ extern "C"
     BCLIBC_API int32_t BCLIBCFFI_engine_zero_angle(BCLIBCFFI_Engine *eng, double distance_ft, double apex_is_max_range_rad,
                                                    double allowed_zero_error_ft, double *out_angle_rad, BCLIBCFFI_Error *err);
 
-    /** Ridder's method; `lofted` is 0 or 1. The angle returned is the last evaluated one. */
+    /**
+     * Ridder's method; `lofted` is 0 or 1 (any non-zero value is read as 1): 0 searches the low (flat) arc, between the
+     * line of sight and the elevation of maximum range; 1 searches the lofted arc, between the elevation of maximum range
+     * and 89.9 degrees. The angle returned is the last evaluated one.
+     */
     BCLIBC_API int32_t BCLIBCFFI_engine_find_zero_angle(BCLIBCFFI_Engine *eng, double distance_ft, int32_t lofted,
                                                         double apex_is_max_range_rad, double allowed_zero_error_ft,
                                                         double *out_angle_rad, BCLIBCFFI_Error *err);
@@ -591,23 +684,46 @@ extern "C"
      */
     BCLIBC_API const BCLIBCFFI_BaseTrajData *BCLIBCFFI_traj_seq_data(const BCLIBCFFI_TrajSeq *seq, int32_t *out_count);
 
-    /** A negative index counts from the end; BCLIBCFFI_ERR_OUT_OF_BOUNDS outside the data. */
+    /** A negative index counts from the end; BCLIBCFFI_ERR_OUT_OF_BOUNDS (f64_0 idx as passed, f64_1 0, f64_2 count - 1) outside the data. */
     BCLIBC_API int32_t BCLIBCFFI_traj_seq_get(const BCLIBCFFI_TrajSeq *seq, int32_t idx, BCLIBCFFI_BaseTrajData *out,
                                               BCLIBCFFI_Error *err);
 
-    /** `key` is a BCLIBCFFI_BaseTrajInterpKey. */
+    /**
+     * The step at which the field `key` (a BCLIBCFFI_BaseTrajInterpKey) equals `value`: the exact step, or the Hermite
+     * interpolant of the bracketing step. The steps must be a time-ordered integration stream with `key` monotonic along
+     * it (the search is a binary search that compares against the first and last steps): a sequence
+     * in another order, or a key that is not monotonic, gives an unspecified answer. Note that
+     * `BCLIBCFFI_INTERP_KEY_MACH` is the speed of sound (see BCLIBCFFI_BaseTrajData).
+     * `start_from_time` (seconds) restricts the search to the steps with time >= `start_from_time` when it is > 0 and `key`
+     * is not TIME; for the key TIME, and for a value <= 0, it is ignored.
+     * Errors: fewer than 3 steps gives BCLIBCFFI_ERR_DOMAIN; a `value` outside the first-to-last range of `key` (1e-9
+     * tolerance) gives BCLIBCFFI_ERR_OUT_OF_BOUNDS (f64_0 value, f64_1 minimum, f64_2 maximum); a failed search gives
+     * BCLIBCFFI_ERR_LOGIC.
+     */
     BCLIBC_API int32_t BCLIBCFFI_traj_seq_get_at(const BCLIBCFFI_TrajSeq *seq, int32_t key, double value,
                                                  double start_from_time, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err);
 
+    /**
+     * The step at which the slant height (`y cos(look) - x sin(look)`, in feet) equals `value`, by the same bracketing
+     * and Hermite rule as `get_at`; the steps must be an integration stream with a locally monotonic slant height. It does
+     * not reject a `value` outside the data (it extrapolates through the end bracket). Fewer than 3 steps gives
+     * BCLIBCFFI_ERR_DOMAIN, equal slant heights in the bracket give BCLIBCFFI_ERR_DOMAIN.
+     */
     BCLIBC_API int32_t BCLIBCFFI_traj_seq_get_at_slant_height(const BCLIBCFFI_TrajSeq *seq, double look_angle_rad,
                                                               double value, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err);
 
-    /** `key` is a BCLIBCFFI_BaseTrajInterpKey. */
+    /**
+     * `key` is a BCLIBCFFI_BaseTrajInterpKey. Interpolates around the step `idx` (a negative index counts from the
+     * end), which must lie in 1..count-2 after that (the step needs a neighbour on each side): else
+     * BCLIBCFFI_ERR_OUT_OF_BOUNDS (f64_0 idx as normalised, f64_1 1, f64_2 count - 2). Equal key values among the three
+     * steps give BCLIBCFFI_ERR_DOMAIN.
+     */
     BCLIBC_API int32_t BCLIBCFFI_traj_seq_interpolate_at(const BCLIBCFFI_TrajSeq *seq, int32_t idx, int32_t key, double value,
                                                          BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err);
 
     // ============================================================================
-    // Span forms: for a consumer that holds its own copy of the steps (the same core code as the sequence forms, no copy)
+    // Span forms: for a consumer that holds its own copy of the steps (the same core code as the sequence forms, no copy;
+    // the requirements and errors of the sequence forms apply to `steps`/`count`)
     // ============================================================================
 
     /** `key` is a BCLIBCFFI_BaseTrajInterpKey. */

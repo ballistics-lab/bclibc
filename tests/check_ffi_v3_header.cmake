@@ -103,6 +103,25 @@ foreach(_e BCLIBCFFI_Status BCLIBCFFI_TrajFlag BCLIBCFFI_TerminationReason BCLIB
     endif()
 endforeach()
 
+# 5a. The ABI version macros (3.0.0) and the documented guarantee of get_version (a "MAJOR.MINOR.PATCH" prefix), plan 1.1.
+foreach(_v MAJOR:3 MINOR:0 PATCH:0)
+    string(REPLACE ":" ";" _kv "${_v}")
+    list(GET _kv 0 _k)
+    list(GET _kv 1 _val)
+    if(NOT _text MATCHES "#define BCLIBCFFI_ABI_VERSION_${_k}[ \t]+${_val}[ \t\r\n]")
+        string(APPEND _errors "missing or wrong '#define BCLIBCFFI_ABI_VERSION_${_k} ${_val}'\n")
+    endif()
+endforeach()
+string(FIND "${_text}" "\"MAJOR.MINOR.PATCH\"" _vprefix)
+if(_vprefix EQUAL -1)
+    string(APPEND _errors "the header does not document that get_version starts with \"MAJOR.MINOR.PATCH\"\n")
+endif()
+# The freeze definition (content frozen after phase 2, symbol binding after phase 5) is stated in the header's first comment.
+string(FIND "${_text}" "SYMBOL BINDING is frozen at the end of phase 5" _freeze)
+if(_freeze EQUAL -1)
+    string(APPEND _errors "the header does not state that the symbol binding is frozen at the end of phase 5\n")
+endif()
+
 # 5. The include-order guard against the v2 header (while both exist).
 string(FIND "${_text}" "#ifdef BCLIBC_FFI_H" _guard)
 if(_guard EQUAL -1)
