@@ -68,7 +68,7 @@ add_test(NAME bclibc_test_ffi_fixed_stats COMMAND bclibc_test_ffi_fixed_stats)
 #   BCLIBCFFI_TEST_HEADER  the header the v3 tests include (one place to change if the v3 declarations move)
 #   test_ffi_layout.c      pure C99, -Wall -Wextra -pedantic -Werror: every offset, size, member type and enum value of
 #                          plan 1.3/1.4, and get_layout() against offsetof()
-#   test_ffi_engine.cpp    oracle skeleton: the 45 signatures of plan 1.5 at compile time; phase 3 adds the oracle
+#   test_ffi_engine.cpp    the 45 signatures of plan 1.5 at compile time and the phase 3 oracle (see the block below)
 #   check_ffi_v3_header.cmake  header text: 45 symbols, no ERR_GENERIC in the v3 section, no removed v2 types
 # ---------------------------------------------------------------------------------------------------------------------
 # Phases 2 to 4: the v3 declarations live in bclibc_ffi_v3.h next to the v2 header (the type names collide). Phase 5 folds
@@ -98,13 +98,37 @@ else()
     message(WARNING "No C compiler: bclibc_test_ffi_layout (the ABI v3 C99 layout test) is not built")
 endif()
 
-add_executable(bclibc_test_ffi_engine test_ffi_engine.cpp)
-target_link_libraries(bclibc_test_ffi_engine PRIVATE bclibc_ffi)
-target_include_directories(bclibc_test_ffi_engine PRIVATE "${BCLIBC_INCLUDE_DIR}")
-target_compile_definitions(bclibc_test_ffi_engine PRIVATE "BCLIBCFFI_TEST_HEADER=\"${BCLIBCFFI_V3_HEADER_REL}\"")
-target_compile_features(bclibc_test_ffi_engine PRIVATE cxx_std_17)
-add_test(NAME bclibc_test_ffi_engine COMMAND bclibc_test_ffi_engine)
-set_tests_properties(bclibc_test_ffi_engine PROPERTIES TIMEOUT 300)
+# The ABI v3 engine tests (phase 3). One binary holds the C ABI layers (bclibc_ffi.cpp and bclibc_ffi_v3.cpp compiled in) and the
+# C++ core they wrap, as bclibc_test_zero_close_target: linking the shared bclibc_ffi next to bclibc_core would load the core
+# twice (an ODR violation under ASan), and the oracle needs the core's own BCLIBC_BaseEngine in the same process.
+#   test_ffi_engine.cpp  the direct-core oracle (12 operations x 6 methods, bit for bit), the plan 4.3 cases and the compile-time
+#                        signature checks of phase 2. Argument: matrix | chain | cases | all [case name filter]. RED until the
+#                        phase 3 engine functions exist (the link fails on them).
+#   test_ffi_errors.cpp  Error.message verbatim, the 9 core kinds, payloads, no status 5, NULL arguments, err == NULL
+#   test_ffi_enums.cpp   compile-time only: the v3 enums against the core's (no ABI function)
+# Both runtime tests take minutes under Debug + ASan (a search is 30 to 100 integrations, run on the ABI path and on the core path).
+foreach(_t test_ffi_engine test_ffi_errors)
+    add_executable(bclibc_${_t}
+        ${_t}.cpp
+        "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp"
+        "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi_v3.cpp"
+    )
+    target_link_libraries(bclibc_${_t} PRIVATE bclibc_core)
+    target_include_directories(bclibc_${_t} PRIVATE "${BCLIBC_INCLUDE_DIR}" "${CMAKE_BINARY_DIR}/generated")
+    target_compile_definitions(bclibc_${_t} PRIVATE "BCLIBCFFI_TEST_HEADER=\"${BCLIBCFFI_V3_HEADER_REL}\"")
+    target_compile_features(bclibc_${_t} PRIVATE cxx_std_17)
+    add_test(NAME bclibc_${_t} COMMAND bclibc_${_t})
+endforeach()
+set_tests_properties(bclibc_test_ffi_engine PROPERTIES TIMEOUT 1800)
+set_tests_properties(bclibc_test_ffi_errors PROPERTIES TIMEOUT 900)
+
+add_executable(bclibc_test_ffi_enums test_ffi_enums.cpp)
+target_link_libraries(bclibc_test_ffi_enums PRIVATE bclibc_core)
+target_include_directories(bclibc_test_ffi_enums PRIVATE "${BCLIBC_INCLUDE_DIR}" "${CMAKE_BINARY_DIR}/generated")
+target_compile_definitions(bclibc_test_ffi_enums PRIVATE "BCLIBCFFI_TEST_HEADER=\"${BCLIBCFFI_V3_HEADER_REL}\"")
+target_compile_features(bclibc_test_ffi_enums PRIVATE cxx_std_17)
+add_test(NAME bclibc_test_ffi_enums COMMAND bclibc_test_ffi_enums)
+set_tests_properties(bclibc_test_ffi_enums PROPERTIES TIMEOUT 120)
 
 add_test(NAME bclibc_ffi_v3_header_text
     COMMAND ${CMAKE_COMMAND} -DHEADER=${BCLIBCFFI_V3_HEADER}
@@ -429,7 +453,9 @@ if(WIN32)
         bclibc_test_zero_no_bracket_message
         bclibc_test_false_root
         bclibc_test_exact_cant
-        bclibc_test_cant_max_range_bracket)
+        bclibc_test_cant_max_range_bracket
+        bclibc_test_ffi_engine
+        bclibc_test_ffi_errors)
         if(TARGET ${_t})
             target_compile_definitions(${_t} PRIVATE BCLIBC_FFI_EXPORT)
         endif()
@@ -450,8 +476,7 @@ if(WIN32)
         bclibc_test_ffi_adaptive
         bclibc_test_zero_limits
         bclibc_test_ffi_fixed_stats
-        bclibc_test_ffi_layout
-        bclibc_test_ffi_engine)
+        bclibc_test_ffi_layout)
         if(TARGET ${_t})
             list(APPEND _ffi_dll_tests ${_t})
         endif()
