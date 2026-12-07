@@ -220,6 +220,18 @@ namespace
                       static_cast<int>(BCLIBCFFI_ZERO_INIT_CONTINUE) == static_cast<int>(BCLIBC_ZeroInitialStatus::CONTINUE),
                   "zero-initialisation status");
 
+    // The valid bits of a trajectory-flag value, derived from the core's enum. The core's BCLIBC_TrajFlag has no fixed
+    // underlying type, so converting an int outside 0..63 to it is undefined behaviour: a flag value from the wrapper is
+    // masked with this first (unknown bits are ignored, documented in the header) and only then cast.
+    constexpr int32_t kTrajFlagMask = static_cast<int32_t>(BCLIBC_TRAJ_FLAG_ALL | BCLIBC_TRAJ_FLAG_MRT);
+    static_assert(kTrajFlagMask == 63 && (kTrajFlagMask & (kTrajFlagMask + 1)) == 0,
+                  "the valid trajectory-flag bits must be the contiguous low bits 0..5 (the enum's value range is 0..63)");
+
+    inline BCLIBC_TrajFlag to_core_flag(int32_t flag)
+    {
+        return static_cast<BCLIBC_TrajFlag>(flag & kTrajFlagMask);
+    }
+
     // ------------------------------------------------------------------------------------------------------------
     // Error struct helpers
     //
@@ -690,7 +702,7 @@ extern "C"
             return BCLIBCFFI_FAIL_NULL(err, "engine_trajectory_data_from_base");
         if (!eng->has_shot)
             return BCLIBCFFI_FAIL_NOT_READY(err, "engine_trajectory_data_from_base");
-        const auto r = BCLIBC_TrajectoryData::from_base(eng->eng.shot, from_c(*raw), static_cast<BCLIBC_TrajFlag>(flag));
+        const auto r = BCLIBC_TrajectoryData::from_base(eng->eng.shot, from_c(*raw), to_core_flag(flag));
         if (has_error(r))
             return fail_core(err, r.error());
         to_c(r.value(), *out);
@@ -721,7 +733,7 @@ extern "C"
             return BCLIBCFFI_FAIL_NOT_READY(err, "engine_integrate");
         BCLIBC_TerminationReason reason = BCLIBC_TerminationReason::NO_TERMINATE;
         const auto res = eng->eng.integrate_filtered(range_limit_ft, range_step_ft, time_step,
-                                                     static_cast<BCLIBC_TrajFlag>(filter_flags), eng->records, reason,
+                                                     to_core_flag(filter_flags), eng->records, reason,
                                                      dense != nullptr ? &dense->seq : nullptr);
         if (has_error(res))
             return fail_core(err, res.error());

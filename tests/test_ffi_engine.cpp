@@ -1678,6 +1678,46 @@ namespace v3t
     }
 
     // ----------------------------------------------------------------------------------------------------------------
+    // Flag values outside 0..63: ignored bits (header, `integrate` / `trajectory_data_from_base`), never undefined behaviour.
+    // The expected result is the core's with `flags & 63`.
+    // ----------------------------------------------------------------------------------------------------------------
+    static void case_flag_mask()
+    {
+        const i32 odd[] = {64, 65, -1, 0x7fffffff, static_cast<i32>(0x80000000u), 0x40000008, 0x100 | BCLIBCFFI_TRAJ_FLAG_RANGE,
+                           static_cast<i32>(0xFFFFFFC0u)};
+        const int methods[] = {0, 3}; // rk4 and an adaptive one
+        for (int mi : methods)
+        {
+            Pair p(make_profile(kLevel), kAllMethods[mi]);
+            for (size_t i = 0; i < sizeof odd / sizeof odd[0]; ++i)
+            {
+                const i32 f = odd[i];
+                const i32 m = f & 63;
+                // integrate: the same rows as the masked flags on the core, and as the masked flags through the ABI
+                const Out a = abi_integrate(p.abi, 1000.0 * kFt, 100.0 * kFt, 0.0, f);
+                compare(a, ora_integrate(*p.ora, 1000.0 * kFt, 100.0 * kFt, 0.0, m), p.tag(fmt("integrate flags %d", (int)f).c_str()));
+                compare(a, abi_integrate(p.abi, 1000.0 * kFt, 100.0 * kFt, 0.0, m), p.tag(fmt("integrate flags %d vs masked", (int)f).c_str()));
+                V3_CHECK(a.rc == BCLIBCFFI_OK);
+                // from_base: the record carries the masked flag
+                Base raw;
+                std::memset(&raw, 0, sizeof raw);
+                raw.time = 0.7;
+                raw.px = 1500.0;
+                raw.py = 12.5;
+                raw.vx = 2100.0;
+                raw.vy = 40.0;
+                raw.mach = 1116.4;
+                const Out b = abi_from_base(p.abi, raw, f);
+                compare(b, ora_from_base(*p.ora, raw, m), p.tag(fmt("from_base flag %d", (int)f).c_str()));
+                V3_CHECK_CTX(b.rc == BCLIBCFFI_OK && b.n.size() == 1 && b.n[0] == m, "from_base flag %d: rc %d flag %d", (int)f, (int)b.rc, b.n.empty() ? -1 : (int)b.n[0]);
+            }
+            // -1 means every flag (the masked 63), the same rows as ALL | MRT
+            const Out all = abi_integrate(p.abi, 1000.0 * kFt, 100.0 * kFt, 0.0, 63);
+            compare(abi_integrate(p.abi, 1000.0 * kFt, 100.0 * kFt, 0.0, -1), all, p.tag("integrate flags -1 == 63"));
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------------------------------
     // Gravity: not finite-and-negative is INVALID_ARGUMENT from every operation; set_config itself is OK
     // ----------------------------------------------------------------------------------------------------------------
     static void case_gravity()
@@ -2193,6 +2233,7 @@ namespace v3t
             V3_RUN("NULL arguments", case_null_arguments);
             V3_RUN("err == NULL", case_null_err);
             V3_RUN("outputs, records buffer", case_outputs);
+            V3_RUN("flag mask", case_flag_mask);
             V3_RUN("gravity", case_gravity);
             V3_RUN("vacuum and non-finite", case_vacuum);
             V3_RUN("range_for_angle (checked)", case_range_for_angle);

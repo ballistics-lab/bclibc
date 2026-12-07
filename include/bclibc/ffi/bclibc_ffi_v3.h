@@ -647,7 +647,9 @@ extern "C"
     /**
      * The core's TrajectoryData::from_base(shot, raw, flag). Needs a shot. `raw->mach` is the local speed of sound in
      * ft/s (see BCLIBCFFI_BaseTrajData); a value of exactly 0 is "not given" and the speed of sound is computed from the
-     * altitude `raw->py`, so the record's Mach number is `|v| / that speed`.
+     * altitude `raw->py`, so the record's Mach number is `|v| / that speed`. `flag` is a BCLIBCFFI_TrajFlag bitmask: bits
+     * that are not a flag (everything outside 0..63, negative values included) are ignored, so the record carries
+     * `flag & 63`.
      */
     BCLIBC_API int32_t BCLIBCFFI_engine_trajectory_data_from_base(const BCLIBCFFI_Engine *eng, const BCLIBCFFI_BaseTrajData *raw,
                                                                   int32_t flag, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err);
@@ -704,7 +706,9 @@ extern "C"
     // ============================================================================
 
     /**
-     * Integrates and returns the records filtered by `filter_flags` (a BCLIBCFFI_TrajFlag bitmask). The core's error is
+     * Integrates and returns the records filtered by `filter_flags` (a BCLIBCFFI_TrajFlag bitmask; bits that are not a flag,
+     * that is everything outside 0..63 and so any negative value, are ignored: the call behaves as with `filter_flags & 63`).
+     * The core's error is
      * returned; `*out_records`, `*out_count` and `*out_reason` are first set to NULL / 0 / 0. `*out_records` points
      * into the engine and is never freed by the caller; NULL with a count of 0 when there are no rows.
      *
