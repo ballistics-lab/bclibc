@@ -364,6 +364,55 @@ namespace bclibc
     };
 
     /**
+     * @name Dense-sequence queries over a span (pointer + count)
+     *
+     * The bodies of the BCLIBC_BaseTrajSeq members of the same names, as free functions over `steps[0 .. n-1]`, so that a
+     * caller that holds its own copy of the steps (the C ABI span forms) queries it in place, with no copy. The members are
+     * thin wrappers around them: the result is bit-identical. Consecutive steps are the steps of an integration, so a value
+     * is located on the cubic Hermite interpolant of the step that brackets it (hermite_step::at_key / at_slant); the 3-point
+     * PCHIP is only the fallback when no step does. `steps` is not read when `n` is too small for the query (an error, or false,
+     * is returned first), so NULL with n == 0 is accepted; a negative `n` gives the error of a short span. See the members for the
+     * algorithms, errors and notes.
+     * @{
+     */
+
+    /** Exact match of the key at `idx` within 1e-9; false for an index outside 0..n-1 or no match (`out` is written only on a match). */
+    bool BCLIBC_span_try_get_exact(
+        const BCLIBC_BaseTrajData *steps,
+        ssize_t n,
+        ssize_t idx,
+        BCLIBC_BaseTrajData_InterpKey key_kind,
+        double key_value,
+        BCLIBC_BaseTrajData &out) noexcept;
+
+    /** BCLIBC_BaseTrajSeq::get_at over a span. */
+    [[nodiscard]] BCLIBC_Result<std::monostate> BCLIBC_span_get_at(
+        const BCLIBC_BaseTrajData *steps,
+        ssize_t n,
+        BCLIBC_BaseTrajData_InterpKey key_kind,
+        double key_value,
+        double start_from_time,
+        BCLIBC_BaseTrajData &out) noexcept;
+
+    /** BCLIBC_BaseTrajSeq::get_at_slant_height over a span. */
+    [[nodiscard]] BCLIBC_Result<std::monostate> BCLIBC_span_get_at_slant_height(
+        const BCLIBC_BaseTrajData *steps,
+        ssize_t n,
+        double look_angle_rad,
+        double value,
+        BCLIBC_BaseTrajData &out) noexcept;
+
+    /** BCLIBC_BaseTrajSeq::interpolate_at over a span (a negative `idx` counts from the end). */
+    [[nodiscard]] BCLIBC_Result<std::monostate> BCLIBC_span_interpolate_at(
+        const BCLIBC_BaseTrajData *steps,
+        ssize_t n,
+        ssize_t idx,
+        BCLIBC_BaseTrajData_InterpKey key_kind,
+        double key_value,
+        BCLIBC_BaseTrajData &out) noexcept;
+    /** @} */
+
+    /**
      * @brief Dense sequence of trajectory data points with interpolation support.
      *
      * Stores trajectory points in contiguous memory (std::vector) for efficient access.
@@ -429,6 +478,15 @@ namespace bclibc
          * @return Current capacity (number of elements that can be stored without reallocation).
          */
         ssize_t get_capacity() const;
+
+        /**
+         * @brief The contiguous buffer of the sequence (borrowed, read only).
+         *
+         * Points at get_length() consecutive points; invalidated by append() and by anything that reallocates the sequence.
+         * Unspecified (it may be NULL) while the sequence is empty. The span free functions below take this pointer and
+         * get_length().
+         */
+        const BCLIBC_BaseTrajData *data() const noexcept { return buffer.data(); }
 
         /**
          * @brief Retrieves trajectory element at index (supports negative indexing).
@@ -532,140 +590,6 @@ namespace bclibc
             double key_value,
             BCLIBC_BaseTrajData &out) const noexcept;
 
-    private:
-        /**
-         * @brief Attempts to retrieve exact trajectory data at index if key matches.
-         *
-         * Checks if trajectory data at idx has key value matching key_value within
-         * tolerance (epsilon = 1e-9). If match found, copies data to out.
-         *
-         * OPTIMIZATION: Avoids the interpolation when exact data exists.
-         * This is common when querying at measured data points.
-         *
-         * @param idx Index to check for exact match.
-         * @param key_kind Type of key to compare.
-         * @param key_value Target key value to match.
-         * @param out Output parameter - populated only if exact match found.
-         *
-         * @return true on an exact match; false for an invalid index or no match.
-         *
-         * @note Primarily used internally by get_at() to optimize exact lookups.
-         */
-        bool try_get_exact(
-            ssize_t idx,
-            BCLIBC_BaseTrajData_InterpKey key_kind,
-            double key_value,
-            BCLIBC_BaseTrajData &out) const noexcept;
-
-        /**
-         * @brief Binary search for 3-point interpolation bracket.
-         *
-         * Locates index 'center' such that:
-         * - Points at [center-1, center, center+1] bracket the key_value
-         * - center ∈ [1, n-2] (valid range for 3-point interpolation)
-         * - Handles both monotonically increasing and decreasing sequences
-         *
-         * ALGORITHM:
-         * 1. Determine sequence monotonicity (compare endpoints)
-         * 2. Standard binary search: O(log n)
-         * 3. Clamp result to [1, n-2]
-         *
-         * OPTIMIZATION: Uses bit shift (>> 1) for midpoint calculation.
-         *
-         * @param key_kind Type of key to search by.
-         * @param key_value Target key value to bracket.
-         * @return Center index for 3-point interpolation [1, n-2], or -1 if n < 3.
-         *
-         * @note Returns -1 if sequence too short for interpolation.
-         * @note Assumes sequence is monotonic in key_kind (no validation).
-         * @note For non-monotonic sequences, result is undefined.
-         */
-        ssize_t bisect_center_idx_buf(
-            BCLIBC_BaseTrajData_InterpKey key_kind,
-            double key_value) const;
-
-        /**
-         * @brief Binary search for slant height interpolation bracket.
-         *
-         * Similar to bisect_center_idx_buf but searches by computed slant height values.
-         * Slant height = py * cos(angle) - px * sin(angle)
-         *
-         * OPTIMIZATION: Takes precomputed cos/sin to avoid repeated trig calculations
-         * during binary search (would be O(n log n) otherwise).
-         *
-         * @param ca Cosine of look angle (precomputed).
-         * @param sa Sine of look angle (precomputed).
-         * @param value Target slant height value to bracket.
-         * @return Center index in [1, n-2], or -1 if n < 3.
-         *
-         * @note Slant height computed on-the-fly during search.
-         * @note Assumes slant values are locally monotonic.
-         */
-        ssize_t bisect_center_idx_slant_buf(
-            double ca,
-            double sa,
-            double value) const;
-
-        /**
-         * @brief Finds first index where trajectory time >= start_time.
-         *
-         * OPTIMIZATION STRATEGY:
-         * - Large arrays (n > 10) with monotonic time: Binary search O(log n)
-         * - Small arrays or non-monotonic time: Linear search O(n)
-         *
-         * Rationale: Binary search overhead not worth it for small arrays.
-         * Monotonicity check: buffer[0].time <= buffer[n-1].time
-         *
-         * @param start_time Time threshold to search for.
-         * @return Index of first point with time >= start_time, or n-1 if none found.
-         *
-         * @note Returns n-1 (last index) if all points have time < start_time.
-         * @note Linear search used for small/non-monotonic sequences for simplicity.
-         */
-        ssize_t find_start_index(double start_time) const;
-
-        /**
-         * @brief Finds target index for interpolation within bounded search range.
-         *
-         * Similar to bisect_center_idx_buf but with additional edge case handling:
-         * - If key_value outside sequence range, returns nearest valid interpolation index
-         * - Handles both increasing and decreasing monotonic sequences
-         *
-         * EDGE CASES:
-         * - key_value <= first value: returns 1 (minimum valid center)
-         * - key_value >= last value: returns n-2 (maximum valid center)
-         * - Otherwise: binary search for bracket
-         *
-         * @param key_kind Type of key to search by.
-         * @param key_value Target key value.
-         * @param start_idx Starting search index (currently unused - searches full range).
-         * @return Target index in [1, n-2], or -1 if n < 3.
-         *
-         * @note start_idx parameter currently ignored (TODO: optimize to use it).
-         * @note Extrapolation is clamped to valid interpolation range.
-         */
-        ssize_t find_target_index(
-            BCLIBC_BaseTrajData_InterpKey key_kind,
-            double key_value,
-            ssize_t start_idx) const;
-
-        /**
-         * @brief Checks if two doubles are approximately equal within tolerance.
-         *
-         * Uses absolute difference comparison: |a - b| < epsilon
-         *
-         * LIMITATION: Only checks absolute error, not relative error.
-         * This is appropriate for trajectory data where values have similar magnitudes.
-         *
-         * @param a First value.
-         * @param b Second value.
-         * @param epsilon Tolerance threshold (typically 1e-9).
-         * @return 1 if |a - b| < epsilon, 0 otherwise.
-         *
-         * @note Static method - no instance required.
-         * @note Does not handle special float values (NaN, infinity).
-         */
-        static int is_close(double a, double b, double epsilon);
     };
 
     /**
