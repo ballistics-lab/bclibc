@@ -13,7 +13,9 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <new>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -181,14 +183,18 @@ struct BCLIBCFFI_Engine
     bool has_config;
     bool has_shot;
     std::vector<BCLIBC_TrajectoryData> records;       // what the core fills
-    std::vector<BCLIBCFFI_TrajectoryData> records_c;  // the same rows in the ABI layout: what `out_records` points into
+    // The same rows in the ABI layout: what `out_records` points into. A plain array grown with the nothrow `new[]`, which
+    // does not zero the rows (a vector's resize would, and every row is written right after); the capacity is kept.
+    std::unique_ptr<BCLIBCFFI_TrajectoryData[]> records_c;
+    std::size_t records_c_capacity;
 
     BCLIBCFFI_Engine()
         : method(BCLIBCFFI_INTEGRATION_NONE),
           rtol(embedded_rk45_detail::default_tolerance),
           atol(embedded_rk45_detail::default_tolerance),
           has_config(false),
-          has_shot(false)
+          has_shot(false),
+          records_c_capacity(0)
     {
         // The core member has no initialiser: a fresh engine must read 0 from get_step_stats.
         eng.integration_step_count = 0;
@@ -288,23 +294,39 @@ namespace
     // ------------------------------------------------------------------------------------------------------------
     // Conversions
     // ------------------------------------------------------------------------------------------------------------
+    // BCLIBC_TrajectoryData and BCLIBCFFI_TrajectoryData: 15 doubles, then the flag (4 bytes), then 4 bytes that are padding in
+    // the core and `reserved` in the ABI. The 15 doubles and the flag have the same offsets, so they are copied as one block
+    // (a memcpy); the padding of the core is NOT copied (it is indeterminate) and `reserved` is written 0.
+    constexpr std::size_t kTrajRowDoubles = offsetof(BCLIBCFFI_TrajectoryData, flag);
+#define BCLIBC_ROW_OFF(m) \
+    static_assert(offsetof(BCLIBC_TrajectoryData, m) == offsetof(BCLIBCFFI_TrajectoryData, m), "TrajectoryData layout: " #m)
+    static_assert(sizeof(BCLIBC_TrajectoryData) == sizeof(BCLIBCFFI_TrajectoryData) && sizeof(BCLIBCFFI_TrajectoryData) == 128,
+                  "TrajectoryData: the core row and the ABI row are both 128 bytes");
+    static_assert(std::is_trivially_copyable<BCLIBC_TrajectoryData>::value && std::is_trivially_copyable<BCLIBCFFI_TrajectoryData>::value,
+                  "TrajectoryData rows are copied with memcpy");
+    static_assert(sizeof(BCLIBC_TrajFlag) == sizeof(int32_t) && sizeof(double) == 8, "TrajectoryData: the flag is a 4-byte int");
+    BCLIBC_ROW_OFF(time);
+    BCLIBC_ROW_OFF(distance_ft);
+    BCLIBC_ROW_OFF(velocity_fps);
+    BCLIBC_ROW_OFF(mach);
+    BCLIBC_ROW_OFF(height_ft);
+    BCLIBC_ROW_OFF(slant_height_ft);
+    BCLIBC_ROW_OFF(drop_angle_rad);
+    BCLIBC_ROW_OFF(windage_ft);
+    BCLIBC_ROW_OFF(windage_angle_rad);
+    BCLIBC_ROW_OFF(slant_distance_ft);
+    BCLIBC_ROW_OFF(angle_rad);
+    BCLIBC_ROW_OFF(density_ratio);
+    BCLIBC_ROW_OFF(drag);
+    BCLIBC_ROW_OFF(energy_ft_lb);
+    BCLIBC_ROW_OFF(ogw_lb);
+    BCLIBC_ROW_OFF(flag);
+#undef BCLIBC_ROW_OFF
+    static_assert(offsetof(BCLIBC_TrajectoryData, flag) == 15 * sizeof(double), "TrajectoryData: the flag follows the 15 doubles");
+
     inline void to_c(const BCLIBC_TrajectoryData &s, BCLIBCFFI_TrajectoryData &d)
     {
-        d.time = s.time;
-        d.distance_ft = s.distance_ft;
-        d.velocity_fps = s.velocity_fps;
-        d.mach = s.mach;
-        d.height_ft = s.height_ft;
-        d.slant_height_ft = s.slant_height_ft;
-        d.drop_angle_rad = s.drop_angle_rad;
-        d.windage_ft = s.windage_ft;
-        d.windage_angle_rad = s.windage_angle_rad;
-        d.slant_distance_ft = s.slant_distance_ft;
-        d.angle_rad = s.angle_rad;
-        d.density_ratio = s.density_ratio;
-        d.drag = s.drag;
-        d.energy_ft_lb = s.energy_ft_lb;
-        d.ogw_lb = s.ogw_lb;
+        std::memcpy(&d, &s, kTrajRowDoubles);
         d.flag = static_cast<int32_t>(s.flag);
         d.reserved = 0;
     }
@@ -738,10 +760,21 @@ extern "C"
         if (has_error(res))
             return fail_core(err, res.error());
         const std::size_t n = eng->records.size();
-        eng->records_c.resize(n);
+        if (n > eng->records_c_capacity)
+        {
+            // grow with slack; no exceptions in this build, so an allocation failure is the nothrow form's NULL
+            std::size_t cap = eng->records_c_capacity * 2;
+            if (cap < n)
+                cap = n;
+            std::unique_ptr<BCLIBCFFI_TrajectoryData[]> rows(new (std::nothrow) BCLIBCFFI_TrajectoryData[cap]);
+            if (!rows)
+                return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_RUNTIME, "engine_integrate", "out of memory");
+            eng->records_c = std::move(rows);
+            eng->records_c_capacity = cap;
+        }
         for (std::size_t i = 0; i < n; ++i)
             to_c(eng->records[i], eng->records_c[i]);
-        *out_records = n != 0 ? eng->records_c.data() : nullptr;
+        *out_records = n != 0 ? eng->records_c.get() : nullptr;
         *out_count = static_cast<int32_t>(n);
         *out_reason = static_cast<int32_t>(reason);
         return ok(err);
