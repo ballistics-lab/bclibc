@@ -991,4 +991,60 @@ extern "C"
         to_c(o, *out);
         return ok(err);
     }
+
+    // ============================================================================
+    // Stateless helpers (phase 4). `get_correction`, `calculate_energy`, `calculate_ogw`, `hermite`, `interpolate_3pt` and
+    // `get_version` are defined in the v2 unit while it exists. These three are the ones whose v2 form differs (status
+    // codes), under the BCLIBCFFI_v3_ names of the header's COEXISTENCE note.
+    // ============================================================================
+    int32_t BCLIBCFFI_interpolate_2pt(double x, double x0, double y0, double x1, double y1, double *out, BCLIBCFFI_Error *err)
+    {
+        if (out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "interpolate_2pt");
+        double r = 0.0;
+        // the core reports a status only: DOMAIN with no payload, the output untouched
+        if (BCLIBC_interpolate2pt(x, x0, y0, x1, y1, r) != BCLIBC_InterpStatus::SUCCESS)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_DOMAIN, "interpolate_2pt", "zero division (x0 == x1)");
+        *out = r;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_base_traj_interpolate(int32_t key, double value, const BCLIBCFFI_BaseTrajData *p0, const BCLIBCFFI_BaseTrajData *p1,
+                                            const BCLIBCFFI_BaseTrajData *p2, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (p0 == nullptr || p1 == nullptr || p2 == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "base_traj_interpolate");
+        if (!valid_step_key(key))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "base_traj_interpolate", "unknown key");
+        BCLIBC_BaseTrajData o;
+        const auto r = BCLIBC_BaseTrajData::interpolate(static_cast<BCLIBC_BaseTrajData_InterpKey>(key), value, from_c(*p0),
+                                                        from_c(*p1), from_c(*p2), o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_interpolate_trajectory_data(int32_t key, double value, const BCLIBCFFI_TrajectoryData *t0,
+                                                  const BCLIBCFFI_TrajectoryData *t1, const BCLIBCFFI_TrajectoryData *t2, int32_t flag,
+                                                  int32_t method, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err)
+    {
+        if (t0 == nullptr || t1 == nullptr || t2 == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "interpolate_trajectory_data");
+        // 0..15: the key 15 (FLAG) is a valid value that the core cannot interpolate and answers with its own LOGIC text
+        if (key < BCLIBCFFI_TRAJ_KEY_TIME || key > BCLIBCFFI_TRAJ_KEY_FLAG)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "interpolate_trajectory_data", "unknown key");
+        if (method != BCLIBCFFI_INTERP_PCHIP && method != BCLIBCFFI_INTERP_LINEAR)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "interpolate_trajectory_data", "unknown method");
+        BCLIBC_TrajectoryData a, b, c;
+        from_c(*t0, a);
+        from_c(*t1, b);
+        from_c(*t2, c);
+        const auto r = BCLIBC_TrajectoryData::interpolate(static_cast<BCLIBC_TrajectoryData_InterpKey>(key), value, a, b, c,
+                                                          to_core_flag(flag), static_cast<BCLIBC_InterpMethod>(method));
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(r.value(), *out);
+        return ok(err);
+    }
 }
