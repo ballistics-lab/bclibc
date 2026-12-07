@@ -169,8 +169,8 @@ using namespace bclibcffi::detail;
 // operations test, and the records buffers of `engine_integrate`. It is created on the heap, never copied or moved (the
 // engine holds a mutex and a reference into `integ`).
 //
-// BCLIBCFFI_TrajSeq is the dense trajectory (phase 4 adds its functions); `engine_integrate` appends the accepted-step
-// stream to it in place.
+// BCLIBCFFI_TrajSeq is the dense trajectory (the `traj_seq_*` functions below); `engine_integrate` appends the accepted-step
+// stream to it in place. It holds the core BCLIBC_BaseTrajSeq and nothing else.
 // ============================================================================
 using BCLIBCFFI_AdaptiveIntegrator = std::variant<std::monostate, BCLIBC_CashKarpIntegrator, BCLIBC_DormandPrinceIntegrator,
                                                   BCLIBC_TsitourasIntegrator>;
@@ -221,6 +221,11 @@ namespace
                       static_cast<int>(BCLIBCFFI_TRAJ_FLAG_MRT) == static_cast<int>(BCLIBC_TRAJ_FLAG_MRT) &&
                       static_cast<int>(BCLIBCFFI_TRAJ_FLAG_RANGE) == static_cast<int>(BCLIBC_TRAJ_FLAG_RANGE),
                   "trajectory flags");
+    static_assert(static_cast<int>(BCLIBCFFI_TRAJ_KEY_FLAG) == static_cast<int>(BCLIBC_TrajectoryData_InterpKey::FLAG) &&
+                      static_cast<int>(BCLIBCFFI_TRAJ_KEY_DISTANCE) == static_cast<int>(BCLIBC_TrajectoryData_InterpKey::DISTANCE) &&
+                      static_cast<int>(BCLIBCFFI_INTERP_PCHIP) == static_cast<int>(BCLIBC_InterpMethod::PCHIP) &&
+                      static_cast<int>(BCLIBCFFI_INTERP_LINEAR) == static_cast<int>(BCLIBC_InterpMethod::LINEAR),
+                  "trajectory-record interpolation keys and methods");
     static_assert(static_cast<int>(BCLIBCFFI_TERM_HANDLER_REQUESTED_STOP) ==
                       static_cast<int>(BCLIBC_TerminationReason::HANDLER_REQUESTED_STOP),
                   "termination reasons");
@@ -282,6 +287,51 @@ namespace
     inline BCLIBC_BaseTrajData from_c(const BCLIBCFFI_BaseTrajData &s)
     {
         return BCLIBC_BaseTrajData(s.time, s.px, s.py, s.pz, s.vx, s.vy, s.vz, s.mach);
+    }
+
+    // A trajectory record in the ABI layout -> the core's: the 15 doubles are copied as one block (the layouts are pinned in
+    // bclibc_ffi_v3_detail.hpp). The core row's flag is NONE: `interpolate` overwrites it with its `flag` argument, and the
+    // ABI value is not converted (an int outside 0..63 is not a valid value of the core's enum).
+    inline void from_c(const BCLIBCFFI_TrajectoryData &s, BCLIBC_TrajectoryData &d)
+    {
+        std::memcpy(&d, &s, kTrajRowDoubles);
+        d.flag = BCLIBC_TRAJ_FLAG_NONE;
+    }
+
+    // The dense steps. BCLIBC_BaseTrajData and BCLIBCFFI_BaseTrajData are the same eight doubles at the same offsets (pinned
+    // here), so a span of the one is read as a span of the other: this is what lets the span forms (X6) and `traj_seq_data`
+    // work in place, with no copy. The library never reads a caller's steps through the ABI type, only through the core type.
+    static_assert(sizeof(BCLIBC_BaseTrajData) == sizeof(BCLIBCFFI_BaseTrajData) && sizeof(BCLIBCFFI_BaseTrajData) == 8 * sizeof(double) &&
+                      alignof(BCLIBC_BaseTrajData) == alignof(BCLIBCFFI_BaseTrajData),
+                  "BaseTrajData: the core step and the ABI step are both eight doubles");
+    static_assert(std::is_standard_layout<BCLIBC_BaseTrajData>::value && std::is_trivially_copyable<BCLIBC_BaseTrajData>::value &&
+                      std::is_trivially_copyable<BCLIBCFFI_BaseTrajData>::value,
+                  "BaseTrajData steps are read in place");
+#define BCLIBC_STEP_OFF(m) \
+    static_assert(offsetof(BCLIBC_BaseTrajData, m) == offsetof(BCLIBCFFI_BaseTrajData, m), "BaseTrajData layout: " #m)
+    BCLIBC_STEP_OFF(time);
+    BCLIBC_STEP_OFF(px);
+    BCLIBC_STEP_OFF(py);
+    BCLIBC_STEP_OFF(pz);
+    BCLIBC_STEP_OFF(vx);
+    BCLIBC_STEP_OFF(vy);
+    BCLIBC_STEP_OFF(vz);
+    BCLIBC_STEP_OFF(mach);
+#undef BCLIBC_STEP_OFF
+
+    inline const BCLIBC_BaseTrajData *steps_core(const BCLIBCFFI_BaseTrajData *p)
+    {
+        return reinterpret_cast<const BCLIBC_BaseTrajData *>(p);
+    }
+    inline const BCLIBCFFI_BaseTrajData *steps_c(const BCLIBC_BaseTrajData *p)
+    {
+        return reinterpret_cast<const BCLIBCFFI_BaseTrajData *>(p);
+    }
+
+    // A BCLIBCFFI_BaseTrajInterpKey value (0..7).
+    inline bool valid_step_key(int32_t key)
+    {
+        return key >= BCLIBCFFI_INTERP_KEY_TIME && key <= BCLIBCFFI_INTERP_KEY_VEL_Z;
     }
 
     // A fast-path result (has_point == 0) has `point` written as ALL ZERO BYTES, the reserved member 0.
@@ -795,6 +845,150 @@ extern "C"
         if (has_error(res))
             return fail_core(err, res.error());
         *out_slant_range_ft = res.value();
+        return ok(err);
+    }
+    // ============================================================================
+    // Dense trajectory (phase 4): one call of the core's BCLIBC_BaseTrajSeq member per function; the span forms call the
+    // core's span free functions (BCLIBC_span_*) on the caller's steps in place (X6: nothing is copied or allocated).
+    // Order of the checks: a NULL argument, then a negative `count`, then an unknown key, then the core.
+    // ============================================================================
+    int32_t BCLIBCFFI_traj_seq_create(BCLIBCFFI_TrajSeq **out, BCLIBCFFI_Error *err)
+    {
+        if (out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_create");
+        *out = nullptr;
+        BCLIBCFFI_TrajSeq *s = new (std::nothrow) BCLIBCFFI_TrajSeq();
+        if (s == nullptr)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_RUNTIME, "traj_seq_create", "out of memory");
+        *out = s;
+        return ok(err);
+    }
+
+    void BCLIBCFFI_traj_seq_destroy(BCLIBCFFI_TrajSeq *seq)
+    {
+        delete seq;
+    }
+
+    int32_t BCLIBCFFI_traj_seq_append(BCLIBCFFI_TrajSeq *seq, const BCLIBCFFI_BaseTrajData *p, BCLIBCFFI_Error *err)
+    {
+        if (seq == nullptr || p == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_append");
+        seq->seq.append(from_c(*p)); // a growing vector: an allocation failure may terminate (header)
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_seq_length(const BCLIBCFFI_TrajSeq *seq)
+    {
+        return seq != nullptr ? static_cast<int32_t>(seq->seq.get_length()) : 0;
+    }
+
+    const BCLIBCFFI_BaseTrajData *BCLIBCFFI_traj_seq_data(const BCLIBCFFI_TrajSeq *seq, int32_t *out_count)
+    {
+        const int32_t n = BCLIBCFFI_traj_seq_length(seq);
+        if (out_count != nullptr)
+            *out_count = n;
+        // the pointer of an empty sequence is unspecified (header); NULL here
+        return n > 0 ? steps_c(seq->seq.data()) : nullptr;
+    }
+
+    int32_t BCLIBCFFI_traj_seq_get(const BCLIBCFFI_TrajSeq *seq, int32_t idx, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (seq == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_get");
+        const auto r = seq->seq[static_cast<ssize_t>(idx)];
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(r.value().get(), *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_seq_get_at(const BCLIBCFFI_TrajSeq *seq, int32_t key, double value, double start_from_time,
+                                      BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (seq == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_get_at");
+        if (!valid_step_key(key))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "traj_seq_get_at", "unknown key");
+        BCLIBC_BaseTrajData o;
+        const auto r = seq->seq.get_at(static_cast<BCLIBC_BaseTrajData_InterpKey>(key), value, start_from_time, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_seq_get_at_slant_height(const BCLIBCFFI_TrajSeq *seq, double look_angle_rad, double value,
+                                                   BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (seq == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_get_at_slant_height");
+        BCLIBC_BaseTrajData o;
+        const auto r = seq->seq.get_at_slant_height(look_angle_rad, value, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_seq_interpolate_at(const BCLIBCFFI_TrajSeq *seq, int32_t idx, int32_t key, double value,
+                                              BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (seq == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_interpolate_at");
+        if (!valid_step_key(key))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "traj_seq_interpolate_at", "unknown key");
+        BCLIBC_BaseTrajData o;
+        // idx goes to the core as passed: it normalises a negative index once, and its OUT_OF_BOUNDS payload is that index
+        const auto r = seq->seq.interpolate_at(static_cast<ssize_t>(idx), static_cast<BCLIBC_BaseTrajData_InterpKey>(key), value, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_get_at(const BCLIBCFFI_BaseTrajData *steps, int32_t count, int32_t key, double value,
+                                  double start_from_time, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        // a negative count is not a length: the NULL-argument wording (header)
+        if (steps == nullptr || out == nullptr || count < 0)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_get_at");
+        if (!valid_step_key(key))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "traj_get_at", "unknown key");
+        BCLIBC_BaseTrajData o;
+        const auto r = BCLIBC_span_get_at(steps_core(steps), static_cast<ssize_t>(count), static_cast<BCLIBC_BaseTrajData_InterpKey>(key),
+                                          value, start_from_time, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_get_at_slant_height(const BCLIBCFFI_BaseTrajData *steps, int32_t count, double look_angle_rad, double value,
+                                               BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (steps == nullptr || out == nullptr || count < 0)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_get_at_slant_height");
+        BCLIBC_BaseTrajData o;
+        const auto r = BCLIBC_span_get_at_slant_height(steps_core(steps), static_cast<ssize_t>(count), look_angle_rad, value, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_interpolate_at(const BCLIBCFFI_BaseTrajData *steps, int32_t count, int32_t idx, int32_t key, double value,
+                                          BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (steps == nullptr || out == nullptr || count < 0)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_interpolate_at");
+        if (!valid_step_key(key))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "traj_interpolate_at", "unknown key");
+        BCLIBC_BaseTrajData o;
+        const auto r = BCLIBC_span_interpolate_at(steps_core(steps), static_cast<ssize_t>(count), static_cast<ssize_t>(idx),
+                                                  static_cast<BCLIBC_BaseTrajData_InterpKey>(key), value, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
         return ok(err);
     }
 }
