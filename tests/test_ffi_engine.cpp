@@ -1744,6 +1744,218 @@ namespace v3t
     }
 
     // ----------------------------------------------------------------------------------------------------------------
+    // Cases that pin behaviour a mutation run found unobserved (review of phase 3)
+    // ----------------------------------------------------------------------------------------------------------------
+
+    // `lofted` is a flag: any non-zero value is the lofted search (the same as 1), 0 is the low one.
+    static void case_lofted_flag()
+    {
+        const i32 flags[] = {1, 2, -1, 7, 0x7fffffff, static_cast<i32>(0x80000000u)};
+        const int methods[] = {0, 4};
+        for (int mi : methods)
+        {
+            Pair p(make_profile(kPistol), kAllMethods[mi]);
+            // the references: the low and the lofted search through the harness (checked against the core there)
+            p.reshot();
+            const Out low = abi_angle_op(p.abi, kFindZeroAngleLow, kD300);
+            p.reshot();
+            const Out lofted = abi_angle_op(p.abi, kFindZeroAngleLofted, kD300);
+            compare(lofted, ora_angle_op(*p.ora, kFindZeroAngleLofted, kD300), p.tag("lofted reference"));
+            V3_CHECK(low.rc == BCLIBCFFI_OK && lofted.rc == BCLIBCFFI_OK && low.d.size() == 1 && lofted.d.size() == 1 && low.d[0] != lofted.d[0]);
+            p.reshot();
+            const Out plow = abi_point_op(p.abi, 1, kD300);
+            p.reshot();
+            const Out ploft = abi_point_op(p.abi, 2, kD300);
+            V3_CHECK(plow.rc == BCLIBCFFI_OK && ploft.rc == BCLIBCFFI_OK && !same_bits(plow.d[0], ploft.d[0]));
+            for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i)
+            {
+                p.reshot();
+                double ang = 0.0;
+                Err er = junk_err();
+                const i32 rc = BCLIBCFFI_engine_find_zero_angle(p.abi.e, kD300, flags[i], kApexIsMaxRangeRad, kAllowedZeroErrorFt, &ang, &er);
+                V3_CHECK_CTX(rc == BCLIBCFFI_OK && same_bits(ang, lofted.d[0]), "%s find_zero_angle lofted=%d: rc %d angle %.17g, lofted %.17g", p.tag("").c_str(), (int)flags[i], (int)rc, ang,
+                             lofted.d[0]);
+                p.reshot();
+                BCLIBCFFI_ZeroPointResult zp;
+                std::memset(&zp, 0xCD, sizeof zp);
+                er = junk_err();
+                const i32 rc2 = BCLIBCFFI_engine_find_zero_point(p.abi.e, kD300, flags[i], kApexIsMaxRangeRad, kAllowedZeroErrorFt, &zp, &er);
+                V3_CHECK_CTX(rc2 == BCLIBCFFI_OK && same_bits(zp.angle_rad, ploft.d[0]) && zp.has_point == 1, "%s find_zero_point lofted=%d: rc %d angle %.17g, lofted %.17g", p.tag("").c_str(),
+                             (int)flags[i], (int)rc2, zp.angle_rad, ploft.d[0]);
+            }
+        }
+    }
+
+    // A fast-path zero point (has_point == 0) is written whole: `point` and `reserved` are ALL ZERO BYTES, over any caller bytes.
+    static void case_zero_point_fast_path_bytes()
+    {
+        for (int mi = 0; mi < kNumMethods; mi += 2)
+        {
+            Pair p(make_profile(kLevel), kAllMethods[mi]);
+            for (int op = 0; op <= 2; ++op)
+            {
+                p.reshot();
+                BCLIBCFFI_ZeroPointResult zp;
+                std::memset(&zp, 0xCD, sizeof zp);
+                Err er = junk_err();
+                i32 rc;
+                if (op == 0)
+                    rc = BCLIBCFFI_engine_zero_point_with_fallback(p.abi.e, 0.003, kApexIsMaxRangeRad, kAllowedZeroErrorFt, &zp, &er);
+                else
+                    rc = BCLIBCFFI_engine_find_zero_point(p.abi.e, 0.003, op == 2 ? 1 : 0, kApexIsMaxRangeRad, kAllowedZeroErrorFt, &zp, &er);
+                V3_CHECK_CTX(rc == BCLIBCFFI_OK && zp.has_point == 0 && zp.reserved == 0, "%s op %d: rc %d has_point %d", p.tag("").c_str(), op, (int)rc, (int)zp.has_point);
+                BCLIBCFFI_TrajectoryData zero;
+                std::memset(&zero, 0, sizeof zero);
+                V3_CHECK_CTX(std::memcmp(&zp.point, &zero, sizeof zero) == 0, "%s op %d: the point of a fast-path result is not all zero bytes", p.tag("").c_str(), op);
+                V3_CHECK(same_bits(zp.angle_rad, p.spec.s.look_angle_rad));
+            }
+        }
+    }
+
+    // The NULL / 0 pair of `*out_records` / `*out_count` is the failure result: a successful integrate always has at least
+    // the first row (the core reports "left no point" as an error), whatever the sampling arguments, and a failure after a
+    // success resets the pair although the engine still owns the earlier buffer.
+    static void case_records_null_pair()
+    {
+        Pair p(make_profile(kLevel), BCLIBCFFI_INTEGRATION_RK4);
+        const Traj *recs = nullptr;
+        i32 count = 0, reason = -1;
+        Err er = junk_err();
+        V3_CHECK(BCLIBCFFI_engine_integrate(p.abi.e, 1000.0 * kFt, 100.0 * kFt, 0.0, BCLIBCFFI_TRAJ_FLAG_RANGE, nullptr, &recs, &count, &reason, &er) == BCLIBCFFI_OK);
+        V3_CHECK(recs != nullptr && count > 0);
+        // flags NONE and no sampling interval: the first row is recorded all the same
+        const Out a = abi_integrate(p.abi, 1000.0 * kFt, -1.0, -1.0, BCLIBCFFI_TRAJ_FLAG_NONE);
+        compare(a, ora_integrate(*p.ora, 1000.0 * kFt, -1.0, -1.0, BCLIBCFFI_TRAJ_FLAG_NONE), "integrate with no sampling");
+        V3_CHECK(a.rc == BCLIBCFFI_OK && a.n.size() >= 2 && a.n[0] >= 1);
+        // a failure (a gravity that is refused) after a success: NULL / 0 / 0
+        Cfg bad = p.spec.cfg;
+        bad.cGravityConstant = 0.0;
+        er = junk_err();
+        V3_CHECK(BCLIBCFFI_engine_set_config(p.abi.e, &bad, &er) == BCLIBCFFI_OK);
+        recs = reinterpret_cast<const Traj *>(&er);
+        count = -5;
+        reason = -5;
+        V3_CHECK(BCLIBCFFI_engine_integrate(p.abi.e, 1000.0 * kFt, 100.0 * kFt, 0.0, BCLIBCFFI_TRAJ_FLAG_RANGE, nullptr, &recs, &count, &reason, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT);
+        V3_CHECK(recs == nullptr && count == 0 && reason == 0);
+    }
+
+    // zero_angle_with_fallback / zero_point_with_fallback: Newton fails to converge (ZERO_FINDING), the Ridder search succeeds
+    static void case_fallback_used()
+    {
+        for (int mi = 0; mi < kNumMethods; ++mi)
+        {
+            ShotSpec spec = make_profile(kLevel);
+            spec.cfg.cMaxIterations = 2; // Newton needs more
+            Pair p(spec, kAllMethods[mi]);
+            p.reshot();
+            const Out newton = abi_angle_op(p.abi, kZeroAngleNewton, kD300);
+            compare(newton, ora_angle_op(*p.ora, kZeroAngleNewton, kD300), p.tag("zero_angle (2 iterations)"));
+            V3_CHECK_CTX(newton.rc == BCLIBCFFI_ERR_ZERO_FINDING, "%s: Newton rc %d (the case needs it to fail)", p.tag("").c_str(), (int)newton.rc);
+            p.reshot();
+            const Out fb = abi_angle_op(p.abi, kZeroAngleFallback, kD300);
+            compare(fb, ora_angle_op(*p.ora, kZeroAngleFallback, kD300), p.tag("zero_angle_with_fallback (2 iterations)"));
+            p.reshot();
+            const Out ridder = abi_angle_op(p.abi, kFindZeroAngleLow, kD300);
+            V3_CHECK_CTX(fb.rc == BCLIBCFFI_OK && ridder.rc == BCLIBCFFI_OK && fb.d.size() == 1 && ridder.d.size() == 1 && same_bits(fb.d[0], ridder.d[0]),
+                         "%s: the fallback is the Ridder search (rc %d)", p.tag("").c_str(), (int)fb.rc);
+            // the point form
+            p.reshot();
+            const Out pf = abi_point_op(p.abi, 0, kD300);
+            compare(pf, ora_point_op(*p.ora, 0, kD300), p.tag("zero_point_with_fallback (2 iterations)"));
+            p.reshot();
+            const Out pr = abi_point_op(p.abi, 1, kD300);
+            V3_CHECK(pf.rc == BCLIBCFFI_OK && pr.rc == BCLIBCFFI_OK && same_bits(pf.d[0], pr.d[0]) && pf.n.size() == pr.n.size() && pf.n[0] == 1);
+        }
+    }
+
+    // A calc_step below 1e-4 (and any > 0) is used as it is: no clamp, and it changes the integration
+    static void case_small_calc_step()
+    {
+        const i32 methods[] = {BCLIBCFFI_INTEGRATION_RK4, BCLIBCFFI_INTEGRATION_VELOCITY_VERLET};
+        for (size_t mi = 0; mi < 2; ++mi)
+        {
+            i32 prev_steps = 0;
+            const double steps_in[] = {1e-4, 5e-5, 2e-5};
+            for (size_t i = 0; i < 3; ++i)
+            {
+                ShotSpec spec = make_profile(kLevel);
+                spec.s.calc_step = steps_in[i];
+                Pair p(spec, methods[mi]);
+                const Out a = abi_integrate(p.abi, 60.0, 20.0, 0.0, BCLIBCFFI_TRAJ_FLAG_RANGE);
+                compare(a, ora_integrate(*p.ora, 60.0, 20.0, 0.0, BCLIBCFFI_TRAJ_FLAG_RANGE), p.tag(fmt("calc_step %g", steps_in[i]).c_str()));
+                V3_CHECK(a.rc == BCLIBCFFI_OK);
+                V3_CHECK_CTX(a.steps > prev_steps, "%s: calc_step %g gave %d steps (previous %d): a smaller step must take more", p.tag("").c_str(), steps_in[i], (int)a.steps, (int)prev_steps);
+                prev_steps = a.steps;
+            }
+        }
+    }
+
+    // A config that is not the default: read back whole (also with non-finite members), and the gravity it carries is the
+    // one the integration uses
+    static void case_config_values()
+    {
+        ShotSpec spec = make_profile(kLevel);
+        spec.cfg.cStepMultiplier = 0.75;
+        spec.cfg.cZeroFindingAccuracy = 1e-7;
+        spec.cfg.cMinimumVelocity = 33.25;
+        spec.cfg.cMaximumDrop = inf_();
+        spec.cfg.cMaxIterations = 17;
+        spec.cfg.cGravityConstant = -40.0;
+        spec.cfg.cMinimumAltitude = -1234.5;
+        Pair p(spec, BCLIBCFFI_INTEGRATION_RK4);
+        Cfg c;
+        std::memset(&c, 0xCD, sizeof c);
+        Err er = junk_err();
+        V3_CHECK(BCLIBCFFI_engine_get_config(p.abi.e, &c, &er) == BCLIBCFFI_OK);
+        V3_CHECK(same_bits(c.cStepMultiplier, 0.75) && same_bits(c.cZeroFindingAccuracy, 1e-7) && same_bits(c.cMinimumVelocity, 33.25) && same_bits(c.cMaximumDrop, inf_()) &&
+                 c.cMaxIterations == 17 && same_bits(c.cGravityConstant, -40.0) && same_bits(c.cMinimumAltitude, -1234.5) && c.reserved == 0);
+        // gravity: the integration with -40 ft/s^2 is the core's with -40, and is not the default gravity's
+        const Out a = basic_integrate(p);
+        compare(a, basic_integrate_core(p), "gravity -40 ft/s^2");
+        V3_CHECK(a.rc == BCLIBCFFI_OK);
+        ShotSpec dflt = make_profile(kLevel);
+        dflt.cfg.cMaximumDrop = inf_();
+        Pair q(dflt, BCLIBCFFI_INTEGRATION_RK4);
+        const Out b = basic_integrate(q);
+        V3_CHECK(b.rc == BCLIBCFFI_OK && a.d.size() > 5 && b.d.size() > 5);
+        // the last row's height (index 4 of the 15 doubles) is lower under the stronger gravity
+        const size_t last = a.d.size() >= 15 ? a.d.size() - 15 : 0;
+        V3_CHECK_CTX(a.d.size() == b.d.size() && a.d[last + 4] < b.d[last + 4] - 1.0, "height %g (g=-40) vs %g (default): the config's gravity is not used", a.d[last + 4], b.d[last + 4]);
+        // the find_apex and the range of an angle read the same gravity
+        compare(abi_find_apex(p.abi), ora_find_apex(*p.ora), "find_apex, gravity -40");
+        compare(abi_range_for_angle(p.abi, 0.03), ora_range_for_angle(*p.ora, 0.03), "range_for_angle, gravity -40");
+    }
+
+    // A first set_shot that fails (here: calc_step <= 0 needs a config) leaves the engine without a shot: every operation says
+    // "call set_config/set_shot first"
+    static void case_failed_first_set_shot()
+    {
+        const ShotSpec spec = make_profile(kLevel);
+        ShotSpec bad = spec;
+        bad.s.calc_step = 0.0;
+        Abi a;
+        Err er = junk_err();
+        V3_CHECK(BCLIBCFFI_engine_set_method(a.e, BCLIBCFFI_INTEGRATION_RK4, &er) == BCLIBCFFI_OK); // no set_config
+        er = junk_err();
+        V3_CHECK(BCLIBCFFI_engine_set_shot(a.e, &bad.shot(), &er) == BCLIBCFFI_ERR_LOGIC);
+        V3_CHECK(abi_integrate(a, 1000.0, 0.0, 0.0, 0).msg == logic_msg("engine_integrate"));
+        V3_CHECK(abi_find_apex(a).msg == logic_msg("engine_find_apex"));
+        V3_CHECK(abi_range_for_angle(a, 0.01).msg == logic_msg("engine_range_for_angle"));
+        V3_CHECK(abi_angle_op(a, kFindZeroAngleLow, 100.0).msg == logic_msg("engine_find_zero_angle"));
+        V3_CHECK(abi_integrate_at(a, BCLIBCFFI_INTERP_KEY_TIME, 0.5).msg == logic_msg("engine_integrate_at"));
+        Base raw;
+        std::memset(&raw, 0, sizeof raw);
+        V3_CHECK(abi_from_base(a, raw, 0).rc == BCLIBCFFI_ERR_LOGIC);
+        // with a config the same call succeeds, and then a failing second set_shot keeps the first
+        er = junk_err();
+        V3_CHECK(BCLIBCFFI_engine_set_config(a.e, &spec.cfg, &er) == BCLIBCFFI_OK);
+        V3_CHECK(abi_find_apex(a).rc == BCLIBCFFI_ERR_LOGIC); // still no shot
+        er = junk_err();
+        V3_CHECK(BCLIBCFFI_engine_set_shot(a.e, &bad.shot(), &er) == BCLIBCFFI_OK);
+        V3_CHECK(abi_find_apex(a).rc == BCLIBCFFI_OK);
+    }
+
+    // ----------------------------------------------------------------------------------------------------------------
     // Flag values outside 0..63: ignored bits (header, `integrate` / `trajectory_data_from_base`), never undefined behaviour.
     // The expected result is the core's with `flags & 63`.
     // ----------------------------------------------------------------------------------------------------------------
@@ -2301,6 +2513,13 @@ namespace v3t
             V3_RUN("err == NULL", case_null_err);
             V3_RUN("outputs, records buffer", case_outputs);
             V3_RUN("flag mask", case_flag_mask);
+            V3_RUN("lofted flag", case_lofted_flag);
+            V3_RUN("zero point fast path bytes", case_zero_point_fast_path_bytes);
+            V3_RUN("records NULL pair", case_records_null_pair);
+            V3_RUN("fallback used", case_fallback_used);
+            V3_RUN("small calc_step", case_small_calc_step);
+            V3_RUN("config values, gravity", case_config_values);
+            V3_RUN("failed first set_shot", case_failed_first_set_shot);
             V3_RUN("gravity", case_gravity);
             V3_RUN("vacuum and non-finite", case_vacuum);
             V3_RUN("range_for_angle (checked)", case_range_for_angle);

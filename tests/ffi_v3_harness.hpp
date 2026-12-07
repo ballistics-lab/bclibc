@@ -416,6 +416,14 @@ namespace v3t
         {
             V3_CHECK(bounded_len(err->message, sizeof err->message) < sizeof err->message);
             V3_CHECK(err->message[0] != '\0');
+            // the bytes after the terminator are zero (header: the message is NUL-terminated, the tail zeroed)
+            {
+                const size_t n = bounded_len(err->message, sizeof err->message);
+                bool tail_zero = true;
+                for (size_t i = n; i < sizeof err->message; ++i)
+                    tail_zero = tail_zero && err->message[i] == 0;
+                V3_CHECK_CTX(tail_zero, "status %d: message bytes after the NUL are not all zero", (int)rc);
+            }
             const bool uses_f0 = rc == BCLIBCFFI_ERR_OUT_OF_RANGE || rc == BCLIBCFFI_ERR_ZERO_FINDING ||
                                  rc == BCLIBCFFI_ERR_DOMAIN || rc == BCLIBCFFI_ERR_OUT_OF_BOUNDS;
             const bool uses_f2 = rc == BCLIBCFFI_ERR_OUT_OF_RANGE || rc == BCLIBCFFI_ERR_OUT_OF_BOUNDS;
