@@ -96,6 +96,33 @@ convention for every step query, the tiny single-precision job and entry points,
 ---------------------------------------------------------------------------------------------------------------------------
 ## 1. C ABI v3 specification (header level)
 
+### Amendments after the phase 2 freeze
+
+The content of the v3 header was frozen at the end of phase 2 (1.1, "Freeze definition"). The wrapper gap analysis (two Python wrappers mapped onto the header, `scratchpad/abi_v3/gap_wrappers/GAPS.md`, section D.1) and the open questions of the phase 3 test writer found passages that were wrong, silent or readable two ways. They are **documented amendments** in the sense of the freeze definition: **text only**. No struct, member, enum value, signature or layout changed; the symbol count is still 45; `test_ffi_layout`, `check_ffi_v3_header.cmake` and the layout table are untouched. Each item says what changed and why; the header (`include/bclibc/ffi/bclibc_ffi_v3.h`) and this plan carry the same words.
+
+| Id | Amendment | Reason (evidence) |
+|---|---|---|
+| A1 (GH-1) | `traj_seq_get_at` / `traj_get_at`: `start_from_time` does **not** restrict the search. For `start_from_time > 0` and a key other than TIME the core tests only the first step with `time >= start_from_time` (the last step if none) for an exact match of the value (1e-9); otherwise the search covers the whole sequence and may return a step **before** `start_from_time`. The caller filters by time. The header said "restricts the search to the steps with time >= start_from_time". | The header text was wrong. `traj_data.cpp:480-494` (exact check at `find_start_index`, then `find_target_index`), `:891` ("start_idx currently ignored"); the old exts test `test_get_at_with_start_from_time_behaves_like_hitresult` pins the earlier step (x = 15 at t = 1.5 for `start_from_time = 2.0`); `HitResult.get_at` re-checks `data.time >= start_from_time` itself. If the core ever honours the start index that is a behaviour change outside the FIX-on-57bc92f parity gate. |
+| A2 (GH-2) | Message strip rule written as an algorithm with vectors: strip only when the **last** `)` lies strictly after the prefix (`close > len(prefix)`), so `"Value error ()"`, `"Value error ()."` and `"Runtime error ()x"` are unchanged. A message truncated at 511 bytes is not special-cased (the rule is applied to the cut text). The rule applies to the `engine_*` messages only; sequence and interpolation messages are not stripped. | Two readings existed at the edges (the header's "only when that `)` lies after the prefix" gave `""` for `"Value error ()"`, the old code `exceptions.pxd:50-54` leaves it unchanged; scratch vectors in GAPS section 6). Old scope: `raise_engine_error` strips, `raise_std_error` (sequence, interpolation) never does (`result.pxd:39-52`). Every prefixed core message today is under 200 bytes (`engine.cpp:113, 365, 389`; the gravity text is 159), so truncation never interacts today; the zero-finding buffer holds 255 characters. |
+| A3 (GH-3) | Normative status to exception table, the unknown-status rule, the DOMAIN mapping per function, the `has_point == 0` text, and the termination reason rule: plan 2.1 (table) and 2.2; the header carries a short pointer. | exts and ctypes disagreed for an unknown status (`RuntimeError`, `exceptions.pxd:106`, against `SolverRuntimeError`, ctypes `_native.py:432`); the static `interpolate` needs `ZeroDivisionError` (`traj_data.pyx:230`, `test_interpolation_spec.py:417`) while the sequence needs `ValueError`; `HitResult.get_at` swallows exactly `(ValueError, IndexError, RuntimeError, ArithmeticError)` (`trajectory_data.py:1209`); the `has_point` text exists in `base_engine.py:1049, 1312` and `base_engine.pyx:188, 263`. |
+| A4 (GH-4, GH-5) | `get_layout`: the table is append-only within a major version (structs never grow, so a later minor appends a struct after `StepStats` and the library count grows); a consumer compares the first `BCLIBCFFI_LAYOUT_FIELD_COUNT` values it was built for; `out == NULL` is allowed for any `out_len` (one rule). Version rule: a wrapper compares the `BCLIBCFFI_ABI_VERSION_*` macros of its header with the numeric prefix of `get_version()`; compatible = same MAJOR and library MINOR >= wrapper MINOR, PATCH ignored; never the git describe text; the prefix holds from the `v3.0.0` tag on. | The v2 header said "a struct added later is appended, so no offset moves" and v3 dropped it; with the growth policy of 1.1 (structs never grow) the sentence is true again in the form above. The old text said both "nullable only with out_len == 0" and "`out == NULL` and `out_len > 0` still returns the count", and `src/ffi/bclibc_ffi_v3.cpp` tolerates NULL for any length. ctypes `_check_library_version` parsed a git-describe docstring against `get_version()`. `get_version()` today is the git describe (`2.2.1-74-g6a17dfc`, `CMakeLists.txt:55-70`). |
+| A5 (GH-6) | `*out_records` lifetime stated for every call: valid until the next `engine_integrate` on the same engine (successful or not) or `engine_destroy`; `set_*`, getters, every other operation and every sequence call leave it intact; the capacity is retained. A wrapper that reads it while another thread calls `integrate` on the same engine has a use-after-free; copy the rows under the caller's lock. | Only "valid until the next `integrate`" was said, and the thread note named "reads of the records pointer" without the consequence. The core never owns the rows: `integrate_filtered` fills a caller-owned `std::vector` (`engine.cpp:132`) and `integrate_filtered` is called only from `engine_integrate`, so only that call touches the buffer. In a GIL build the exts loop that builds Python objects from the pointer can interleave with another thread's `integrate`. |
+| A6 (GH-7) | `*out_reason` on `BCLIBCFFI_OK` is 1, 2, 3 or 4; 0 (NO_TERMINATE) and 5 (HANDLER_REQUESTED_STOP) are never returned by `engine_integrate`; a wrapper treats anything else as an error. | The integration loops run `while (reason == NO_TERMINATE)` (`rk4.cpp:177`, `euler.cpp:141`, `velocity_verlet.cpp:136`, `embedded_rk45.hpp:120`), an invalid step ends with 2 (`rk4.cpp:137`, `euler.cpp:88`), an error is a status; 5 is set only by `BCLIBC_SinglePointHandler` / `BCLIBC_ZeroCrossingHandler` (`traj_filter.cpp:737-882`), which the `integrate` path does not use. exts mapped 0 to `RangeError("Unknown")` and 5 to silent success (`base_engine.pyx:54-60, 327`), ctypes mapped 0 to no error (`_native.py:50-56`). |
+| A7 | Smaller text items: `OUT_OF_RANGE` (solver, payload) against `OUT_OF_BOUNDS` (index or value outside data) named in both enum comments; DOMAIN payload per function (a degenerate segment: first two key values; fewer than 3 steps: nothing for `get_at`, `(n, 3)` for the slant forms); `integrate_at` added to the calls that read the aim; "no operation changes the stored config" (the `ValueGuard`s at `engine.cpp:371, 692, 696, 972, 980, 986, 1194, 1203, 1206` restore on every exit); alignment for `double` and native byte order of caller arrays; Windows guidance for `BCLIBC_FFI_EXPORT` against `BCLIBC_FFI_PARSE_ONLY` (the ctypes generator flag `-D BCLIBC_API=` makes the preprocessor warn `"BCLIBC_API" redefined` on the v3 header; wrappers use `BCLIBC_FFI_PARSE_ONLY`); the reference constants 0.0003 rad and 0.01 ft documented (as text, no macro: a macro would be new API surface). | GAPS D.1 GH-8 to GH-11. The `-D BCLIBC_API=` warning was reproduced with `cpp` on the v3 header. Python reference: `base_engine.py:631-632`. |
+| A8 | `NULL` argument and `LOGIC` message texts documented: `"BCLIBCFFI_<function>: NULL argument"` and `"BCLIBCFFI_<function>: call set_config/set_shot first"` (`<function>` is the exported name without its prefix). | Phase 3 test writer, open question 1 (the tests compare these strings). |
+| A9 | `find_max_range`: "(0, 0) and (-5, -1) answer 0 ft" holds for a level or uphill look angle only; for a downhill look the core returns a real range. | Phase 3 test writer, open question 2. Verified on the core: look 0 and 10 deg (cant 0 and 45) give 0 ft; look -5, -10 and -30 deg give 8848, 12372 and 21615 ft for the bracket (0, 0) (RK4, G7 .308 shot of `test_cant_max_range_bracket.cpp`); `range_for_angle_checked` has a downhill branch (`engine.cpp:887-899`). |
+| A10 | `INTEGRATION_NONE` gives `LOGIC` only where the core integrates; `init_zero_calculation` for a normal distance or a close target does not integrate and answers OK; `find_apex` checks gravity and the barrel elevation before the integrate function. | Phase 3 test writer, open question 3. `engine.cpp:474-552` (`init_zero_calculation` returns before any integration on its close and normal paths), `:355-366` (`find_apex`). |
+| A11 | `ZeroPointResult.point` is all zero bytes when `has_point == 0` (the implementation zeroes it); `angle_rad` is valid. | Phase 3 decision 4 (orchestrator). The core leaves `point` unwritten on a fast path (`engine.cpp:644, 1124`). |
+| A12 | The ABI `ZeroFindingError` messages are shorter than 256 bytes (the core buffer holds 255 characters plus the terminator) and so are never cut by the 511-byte limit. | Phase 3 decision 5. `exceptions.hpp:37`. |
+| A13 | Status codes per function stated where known. No engine operation returns DOMAIN or OUT_OF_BOUNDS (those belong to the sequence and interpolation functions); RUNTIME comes only from the core's defensive checks and `*_create`. | Phase 3 decision 6. `engine.cpp:279, 292, 395, 444, 456` (RUNTIME); the core's `OutOfRange` errors of `get_last` are turned into SOLVER_RUNTIME / RUNTIME by their callers. The stability-coefficient `DomainError` of `set_shot` is swallowed by the `ShotProps` constructor (`base_types.cpp:136-144`: spin drift off, a warning), so `set_shot` never returns DOMAIN. |
+| A14 | `get_tolerances` reads a copy that the engine descriptor keeps (updated with each value the core accepted, reset by `set_method`). | Phase 3 decision 7. The core integrators hold atomics with setters and no getter (`cash_karp.hpp:192-210`, `embedded_rk45.hpp`). |
+| A15 | `set_shot` with `calc_step <= 0` or NaN and no config returns LOGIC; an explicit `calc_step > 0` succeeds without a config and the operations then return LOGIC until `set_config` succeeds. | Phase 3 decision 8; the test `case_calc_step` (`test_ffi_engine.cpp:781`). |
+| A16 | Library-written `reserved*` members are 0; on `BCLIBCFFI_OK` the whole `Error` struct (message bytes, `reserved*`, `raw_data`, `full_data`) is cleared; on a failure other than INTERCEPTION `raw_data` / `full_data` keep the caller's bytes. | Phase 3 decision 9. Replaces "not cleared on any other code" for the success case: a reused ctypes `Error` no longer carries a stale point after a success. |
+
+**Not applied, and why.** GAPS GH-11 (the two constants as `#define` macros): documented in prose only, a macro would be new public surface. GAPS C.2 item 11 (which of SOLVER_RUNTIME and RUNTIME a wrapper maps to `SolverRuntimeError`): answered by the table in 2.1 (status 1 is `SolverRuntimeError`, status 10 is `RuntimeError`).
+
+**Corrections to the gap analysis itself.** GAPS C.2 item 6 cites `traj_data.cpp:563` for the slant-height DOMAIN payload `(n, 3.0)`; the line is `:551` at 6a17dfc. GAPS notes `get_at_functions.py:25-31`; the test is at `:27-33`. Neither changes a conclusion.
+
 ### 1.1 General rules
 
 - **Header and compile mode.**
@@ -116,8 +143,10 @@ convention for every step query, the tiny single-precision job and entry points,
 - **Status codes.**
   - Every fallible function returns an `int32_t` status, the same value as `err->code`.
   - `err` may be NULL, in which case only the return value reports the failure.
-  - Every other pointer parameter is non-NULL unless marked *nullable*. A NULL one gives `BCLIBCFFI_ERR_INVALID_ARGUMENT` with the message `"<function>: NULL argument"`.
-- **Out-parameters are written only on `BCLIBCFFI_OK`.** The exceptions are named per function.
+  - Every other pointer parameter is non-NULL unless marked *nullable*. A NULL one gives `BCLIBCFFI_ERR_INVALID_ARGUMENT` with the message `"BCLIBCFFI_<function>: NULL argument"` [amendment A8], where `<function>` is the exported name without its prefix (`"BCLIBCFFI_engine_find_apex: NULL argument"`; the final name, never `v3_`). An operation called before `set_config` and `set_shot` have succeeded gives `BCLIBCFFI_ERR_LOGIC` with `"BCLIBCFFI_<function>: call set_config/set_shot first"`.
+  - On entry a function sets `code`, `message[0]` and the numeric members of `err` to 0; on `BCLIBCFFI_OK` the whole struct is cleared (`reserved*`, message bytes, `raw_data`, `full_data`); on a failure other than INTERCEPTION `raw_data` / `full_data` are not touched [amendment A16].
+- **Out-parameters are written only on `BCLIBCFFI_OK`.** The exceptions are named per function. Every `reserved*` member that the library writes is 0.
+- **Caller arrays** (`steps`, `mach_data`, `cd_data`, `winds`) must be aligned for `double`; numbers are in the native byte order [amendment A7]. Use a ctypes array or `array('d')`, not a byte string, on ARM32.
 - **No function aborts or throws** (the `-fno-exceptions -fno-rtti` contract: `cmake/check_no_exceptions.sh` [V]).
   - An allocation failure *inside* `std::vector` growth terminates the process, as it did in the old exts [INF]. Only the two `*_create` functions report out-of-memory (`ERR_RUNTIME`), because they use `new (std::nothrow)`.
 - **Finite-math builds only** [r2]. The v3 conventions that use NaN as "not set" (`latitude_deg`, `azimuth_deg`, `calc_step` NaN means the method default) and the core's
@@ -126,6 +155,7 @@ convention for every step query, the tiny single-precision job and entry points,
   build (it was an `#error` until 837a4b7). Consumers' `setup.py` / build files must not pass those flags; the header docs say so. Nothing changes in the ABI.
 - **Freeze definition** [phase 2 review 2]. The **content** of the v3 header (types, layouts, enum values, signatures, documented behaviour) is frozen at the end of phase 2. The **symbol binding** is frozen at the end of phase 5: the four colliding names (`get_layout`, `base_traj_interpolate`, `interpolate_2pt`, `interpolate_trajectory_data`) bind to `BCLIBCFFI_v3_*` while v2 exists and take their final names only when `bclibc_ffi_v3.h` is folded into `bclibc_ffi.h`. No consumer may bind (dlsym, ctypes, ffigen, wasm exports) before the end of phase 5; consumers start in phase 7. The header says so in its first comment.
 - **Version and growth policy** [phase 2 review 2]. The header defines `BCLIBCFFI_ABI_VERSION_MAJOR/MINOR/PATCH` = 3/0/0. `BCLIBCFFI_get_version()` returns a string that **starts with** `"MAJOR.MINOR.PATCH"` (a build suffix such as a git describe tail may follow); wrappers compare the prefix. The current v2 string is `BCLIBC_VERSION` (git describe, e.g. `2.2.1-67-gcb23007`), which does not start with `3.0.0`: making it do so is a phase 3/5 task (tag the release `v3.0.0` or derive `BCLIBC_VERSION` from the ABI macros), v2 is not changed. Structs **never grow** and have no reserved tails (a layout is unchanged, so `test_ffi_layout` expectations stay): additions arrive as new functions or new structs; new enum values and status codes may be added in a minor version (consumers treat unknown values defensively); a layout change is an ABI major bump.
+  - **Compatibility rule** [amendment A4]. A wrapper takes its version from the `BCLIBCFFI_ABI_VERSION_*` macros of the header it was built from (never from a git describe string) and the library's from the numeric prefix of `get_version()`. Compatible = same MAJOR and library MINOR >= wrapper MINOR; PATCH is ignored. The prefix holds from the `v3.0.0` tag on: a development build returns its git describe (`2.2.1-74-g6a17dfc` at 6a17dfc), which does not start with the ABI version, so a wrapper that must run against such a build compares `get_layout` instead. `get_layout` is append-only within a major version: the first `BCLIBCFFI_LAYOUT_FIELD_COUNT` values are compared, a longer table of a newer library is ignored.
 - **The library has no global mutable state.**
   - v2 already has none [V: only `static constexpr` and the version string in ffi.cpp].
   - v3 keeps it that way. A reviewer item checks for any `static` non-const in `src/ffi`.
@@ -191,6 +221,8 @@ typedef enum BCLIBCFFI_Status {
 
 (*) The Python column is old exts `raise_std_error` (Domain and InvalidArgument give ValueError, OutOfRange gives IndexError, anything else gives RuntimeError) [A D11]. Old `CythonizedBaseTrajData.interpolate` turned its failure into ZeroDivisionError [A E4]; that stays a wrapper-side mapping.
 
+[amendments A7, A13] Naming: `OUT_OF_RANGE` (2) is the **solver's** "target beyond the range of the shot" with the payload of 1.3; `OUT_OF_BOUNDS` (8) is the core's out-of-range of a sequence (index or value outside the data). The DOMAIN payload is the first two key values of a degenerate segment; "fewer than 3 steps" carries nothing for `traj_seq_get_at` / `traj_get_at` (f64 = 0) and `(n, 3)` for the slant-height forms (`traj_data.cpp:457, 551`). No engine operation returns DOMAIN or OUT_OF_BOUNDS; the full status to Python exception table is in 2.1.
+
 The v2 GENERIC sites (r1: ffi.cpp:96 default, 464, 508, 528, 743, 816-854, 986, 1067, 1099; [r2, V57]: 96 default, 464, 508, 528, 750, 823-861, 998, 1079, 1111 in `src/ffi/bclibc_ffi.cpp`) map as follows:
 - the "adaptive method required" case and the unknown key or method case go to INVALID_ARGUMENT;
 - out-of-memory goes to RUNTIME, and disappears altogether because v3 has no mallocs;
@@ -211,7 +243,7 @@ A `static_assert` set ties each one to its core enum. That is research_ffi_gener
 
 ```c
 typedef enum BCLIBCFFI_IntegrationMethod {
-    BCLIBCFFI_INTEGRATION_NONE = -1,          /* empty integrate_func: every operation returns ERR_LOGIC with the core message
+    BCLIBCFFI_INTEGRATION_NONE = -1,          /* empty integrate_func: an operation that has to integrate returns ERR_LOGIC with the core message [A10: not one that does not integrate, e.g. init_zero_calculation for a close or normal target]
                                                  (mirrors CythonizedBaseIntegrationEngine, OLD base_engine.pyx:85-94 + audit B11) */
     BCLIBCFFI_INTEGRATION_RK4 = 0, BCLIBCFFI_INTEGRATION_EULER = 1, BCLIBCFFI_INTEGRATION_VELOCITY_VERLET = 2,
     BCLIBCFFI_INTEGRATION_CASH_KARP = 3, BCLIBCFFI_INTEGRATION_DORMAND_PRINCE = 4, BCLIBCFFI_INTEGRATION_TSITOURAS = 5,
@@ -335,8 +367,8 @@ Ownership and lifetime are stated per group. "eng" always means a `BCLIBCFFI_Eng
 **General**
 
 ```c
-BCLIBC_API const char *BCLIBCFFI_get_version(void);            /* static string, git describe of the build, e.g. "3.0.0" */
-BCLIBC_API int32_t BCLIBCFFI_get_layout(int32_t *out, int32_t out_len);   /* returns BCLIBCFFI_LAYOUT_FIELD_COUNT; writes min(out_len, count) */
+BCLIBC_API const char *BCLIBCFFI_get_version(void);            /* static string; starts with the ABI "MAJOR.MINOR.PATCH" from the v3.0.0 tag on, a build suffix (git describe tail) may follow; compatibility rule in 1.1 [A4] */
+BCLIBC_API int32_t BCLIBCFFI_get_layout(int32_t *out, int32_t out_len);   /* returns the library's table length; writes min(out_len, length); `out` may be NULL (any out_len): nothing written, count returned. Append-only within a major version (structs never grow): a later minor appends a struct after StepStats; a consumer compares its first BCLIBCFFI_LAYOUT_FIELD_COUNT values [A4] */
 #define BCLIBCFFI_LAYOUT_FIELD_COUNT 97   /* referenced by v2's header but never defined (audit §2.11) */
 ```
 
@@ -402,7 +434,10 @@ BCLIBC_API int32_t BCLIBCFFI_engine_integrate(BCLIBCFFI_Engine *eng, double rang
     /* integrate_filtered (engine.cpp:132-229 [V57]; r1 said :110-160). The core's error is RETURNED, and the out-parameters are written
        defined (null / 0) first, as the v2 FFI now does (X5 is fixed in v2 at bclibc 9fc986a / 1c9abba: `integrate_shot` returns the status,
        ffi.cpp:960-990 [V57]; v3 keeps it). Records: *out_records points into the engine (records_c), valid until the next
-       BCLIBCFFI_engine_integrate on eng or its destroy; never freed by the caller; NULL with count 0 on failure or no rows.
+       BCLIBCFFI_engine_integrate on eng (successful or not) or its destroy; never freed by the caller; NULL with count 0 on failure or no rows.
+       [amendment A5] No other call invalidates it (set_*, getters, the other operations, sequence calls); the engine keeps the vector's capacity;
+       a wrapper that reads the rows while another thread calls integrate on the same engine has a use-after-free: copy them under its lock.
+       [amendment A6] *out_reason on OK is 1..4 (never 0 or 5).
        dense: the accepted-step stream is APPENDED to the seq in place (the core's BaseTrajSeq handler; OLD passed
        &dense_trajectory._this, base_engine.pyx:319): zero copy. A wrapper passes an empty seq to mirror OLD. On failure
        the seq may hold a partial stream (OLD: the object was discarded with the exception). */
@@ -470,6 +505,8 @@ BCLIBC_API int32_t BCLIBCFFI_traj_seq_get(const BCLIBCFFI_TrajSeq *seq, int32_t 
         BCLIBCFFI_Error *err);   /* negative index allowed; ERR_OUT_OF_BOUNDS with the core message ("Index out of bounds", audit F5) */
 BCLIBC_API int32_t BCLIBCFFI_traj_seq_get_at(const BCLIBCFFI_TrajSeq *seq, int32_t key, double value,
         double start_from_time, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err);
+    /* [amendment A1] start_from_time does not restrict the search: for > 0 and key != TIME the first step with time >= start_from_time is tried
+       for an exact match; otherwise the whole sequence is searched and the answer may be a step before start_from_time (the caller filters). */
 BCLIBC_API int32_t BCLIBCFFI_traj_seq_get_at_slant_height(const BCLIBCFFI_TrajSeq *seq, double look_angle_rad,
         double value, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err);
 BCLIBC_API int32_t BCLIBCFFI_traj_seq_interpolate_at(const BCLIBCFFI_TrajSeq *seq, int32_t idx, int32_t key,
@@ -564,9 +601,13 @@ The format question is open question **r1-Q4**. Because the offsets of §1.4 are
   for example the gravity message and the `find_apex` barrel <= 0 text); the py exts strip it before raising (`strip_core_decoration`, `exceptions.pxd:38` [V57], pbc-c8b 19f4352)
   to match the pure-Python engines' text.
   - [DECIDED: audit Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]. **The ABI does not strip.** `Error.message` equals `what()` for every code, so the C oracle compares it bit for bit and no C++ code needs to know the core's prefixes.
-  - **The rule each wrapper implements** (the pbc-c8b `strip_core_decoration`, `exceptions.pxd:38-55` [V57 read in r3]): if the message starts with `"Value error ("` or `"Runtime error ("`, drop that prefix
-    and the **last** `)` of the message (`rfind`; only when that `)` lies after the prefix) and keep the text after it, e.g. `"Value error (X)."` -> `"X."`, `"Runtime error (X)"` -> `"X"`; any other text, including the
-    complete messages of the zero-finding errors, passes through unchanged. OutOfRange text is not normalised on purpose (Python reports the caller's unit, the core feet plus ". Out of range"; documented).
+  - **The rule each wrapper implements** (the pbc-c8b `strip_core_decoration`, `exceptions.pxd:38-55` [V57 read in r3]; exact form [amendment A2]): if the message starts with `"Value error ("` or `"Runtime error ("`, drop that prefix
+    and the **last** `)` of the message (`rfind`) and keep the text after it, e.g. `"Value error (X)."` -> `"X."`, `"Runtime error (X)"` -> `"X"`; any other text, including the
+    complete messages of the zero-finding errors, passes through unchanged.
+    - Condition: `close = message.rfind(")")` must be **strictly greater than `len(prefix)`**. Otherwise (no `)`, or the only `)` is the one directly after the prefix) the message is unchanged: `"Value error ()"`, `"Value error ()."` and `"Runtime error ()x"` stay as they are (the old code, `if close > len(prefix)`; the first wording of this plan would have given `""` / `"x"`).
+    - Result: `message[len(prefix):close] + message[close + 1:]`. Vectors: `"Value error (X). Out of range"` -> `"X. Out of range"`; `"Value error (a) b (c)"` -> `"a) b (c"` (the last `)`); `"Value error (no close"`, `"Value error(X)"` unchanged.
+    - **Truncation.** A message cut at 511 bytes has lost its closing `)`: the rule runs on the cut text unchanged and removes the last inner `)` if one lies after the prefix (`"Value error (a (b) c"` -> `"a (b c"`), else leaves the text. No prefixed core message is near that length (gravity text 159 bytes, `engine.cpp:113`), so it does not occur; wrappers do not special-case it. The zero-finding texts are at most 255 bytes.
+    - **Scope.** Engine operations only (`BCLIBCFFI_engine_*` messages), as the old `raise_engine_error`. `raise_std_error` (the sequence and the interpolation functions: `traj_seq_*`, `traj_*`, `base_traj_interpolate`, `interpolate_*`) never stripped, and the `ZeroDivisionError` of the static `interpolate` carries the core text as it is. OutOfRange text is not normalised on purpose (Python reports the caller's unit, the core feet plus ". Out of range"; documented).
   - Cython already has the rule. ctypes, Dart, JS, the tiny drivers and micropython add it where they show the text to a user who compares it with Python's; each wrapper has one test that pins a decorated input and its stripped output.
   - `test_ffi_errors` (4.3) asserts the **verbatim** text (the prefix is present) for the gravity case and the `find_apex` barrel <= 0 case.
   - The layout, codes and payloads are the same under either choice.
@@ -580,6 +621,7 @@ The format question is open question **r1-Q4**. Because the offsets of §1.4 are
 - The library holds no global mutable state. Distinct engines and seqs may be used concurrently from any threads.
 - **One engine must not be used by two threads at once.** That covers any two calls on the same `eng`, including `set_shot` with an operation, and reads of the records pointer.
   - The core's recursive `engine_mutex` (engine.cpp:145-1108 [V57]; r1 said :123-921) stays. It is not an ABI guarantee, because `set_*` and the records buffer are outside it. This is the same as old exts, where `_init_trajectory` wrote outside the mutex [A §2.9].
+  - [amendment A5] Reading `*out_records` (for example the exts loop that builds Python objects from it, which allocates and can let another thread run in a GIL build) while another thread calls `integrate` on the same engine is a **use-after-free**, not just a wrong value. The wrapper copies the rows (`memcpy` into its own buffer) while it holds its lock for that engine, then releases the lock. The old code converted a local vector, so this hazard is new with the borrowed pointer.
 - A seq allows concurrent `const` calls. `append`, and `integrate` into the seq, need exclusive access.
 - Tolerance setters are atomic in the core (cash_karp.hpp:207-210 [V]), but under the rule above they are still "one thread per engine".
 - `*_destroy` may run on any thread (Dart NativeFinalizer, JS GC, Python finalizers), but never concurrently with another call on the same handle.
@@ -676,6 +718,28 @@ What is per call and what is per engine follows old exactly:
   - On code 4, raise `InterceptionError(msg, (CythonizedBaseTrajData(err.raw_data), TrajectoryData(err.full_data)))`.
   - Other codes use the old mapping.
 
+**Status to Python exception (normative for the exts and the ctypes wrapper) [amendment A3].** `msg` is `err.message` after the strip rule of 1.7 for the `engine_*` calls and the verbatim core text for the sequence, span and interpolation calls. The reading of the old code: `exceptions.pxd:77-106` (`raise_engine_error`), `result.pxd:39-52` (`raise_std_error`), `traj_data.pyx:230`, ctypes `_native.py:413-433`.
+
+| Status | Name | Python exception |
+|---|---|---|
+| 0 | OK | no exception (but see the reason rule and `has_point` below) |
+| 1 | SOLVER_RUNTIME | `SolverRuntimeError(msg)` |
+| 2 | OUT_OF_RANGE | `OutOfRangeError(Distance.Foot(f64_0), Distance.Foot(f64_1), Angular.Radian(f64_2), msg)` |
+| 3 | ZERO_FINDING | `ZeroFindingError(f64_0, i32_0, Angular.Radian(f64_1), msg)` (`f64_0` is a plain float in ft; the false-root check shares the code) |
+| 4 | INTERCEPTION | `InterceptionError(msg, (BaseTrajData(err.raw_data), TrajectoryData(err.full_data)))`; read the payload only when `code == 4` (a reused `Error` keeps stale bytes) |
+| 5 | reserved | never returned; handled as unknown |
+| 6 | DOMAIN | `ValueError(msg)`; **exception:** the static `BaseTrajData.interpolate` (`base_traj_interpolate`) raises `ZeroDivisionError(msg)` |
+| 7 | INVALID_ARGUMENT | `ValueError(msg)` |
+| 8 | OUT_OF_BOUNDS | `IndexError(msg)` |
+| 9 | LOGIC | `RuntimeError(msg)` |
+| 10 | RUNTIME | `RuntimeError(msg)` |
+| anything else (5, a code a newer minor adds) | | **`RuntimeError(msg)`** (the exts rule; ctypes returned `SolverRuntimeError` and changes to this, so an `except SolverRuntimeError` handler never swallows an ABI mismatch) |
+
+- `HitResult.get_at` (`trajectory_data.py:1209`) falls back to the Python search when the native `get_at` raises one of `(ValueError, IndexError, RuntimeError, ArithmeticError)`. The mapping is load-bearing: DOMAIN (fewer than 3 steps) must be `ValueError`, OUT_OF_BOUNDS `IndexError`, LOGIC `RuntimeError`. `SolverRuntimeError` is a `RuntimeError`, so the unknown-status choice does not break it.
+- **`has_point == 0`** (status OK from `engine_zero_point_with_fallback`, `engine_find_zero_point`; `point` is all zero bytes, `angle_rad` is valid): the wrapper raises `SolverRuntimeError("Zero-angle fast path did not evaluate a trajectory point")`, the text of the Python reference (`base_engine.py:1049, 1312`; the exts `base_engine.pyx:188, 263`), character for character. A `zero_angle` call must use the angle entry points, not these.
+- **Termination reason on OK** [amendment A6]: 1 gives no range error; 2, 3, 4 give `RangeError.MinimumVelocityReached`, `MaximumDropReached`, `MinimumAltitudeReached`; 0, 5 or any other value is an error (`RuntimeError`), not a silent success (the exts mapped 0 to `RangeError("Unknown")` and 5 to success, ctypes 0 to success).
+- The old `raise_engine_error` applied the strip to every message of an engine call; ZeroFinding and OutOfRange texts do not start with a prefix and pass unchanged (the OutOfRange text keeps the core's feet text on purpose).
+
 **Restore the old surface (wrapper-only items, audit §1 class (a)).**
 - Take one config argument in `__cinit__` and `__init__` (B6).
 - No config load in `__init__` (B8).
@@ -715,8 +779,10 @@ What is per call and what is per engine follows old exactly:
 **Errors.**
 - [r2] Pass the ZeroFindingError text as the reason; message decoration is the wrapper's ([DECIDED: audit Q3 = wrappers strip, 2026-12-03, by the orchestrator under the user's delegation] [r3]; 1.7): `_raise` strips the "Value error (" / "Runtime error (" prefix.
 - `_raise` reads `err.raw_data/full_data` for code 4, giving `(BaseTrajData, TrajectoryData)` (fixes T15).
-- `has_point` raises (fixes T16).
+- `has_point` raises (fixes T16) with the text and exception of the table in 2.1.
 - GENERIC is removed from `_ERROR_TYPES`.
+- [amendment A3] The mapping is the table of 2.1. Differences from the current `_raise`: an unknown status (and 5) is `RuntimeError` (today `SolverRuntimeError`); a reason of 0 or 5 on OK is an error (today 0 is silent); the static interpolate maps DOMAIN to `ZeroDivisionError`; the message strip of 1.7 is applied to `engine_*` calls only.
+- [amendment A4] The version check uses the `BCLIBCFFI_ABI_VERSION_*` macros embedded at generation time against the numeric prefix of `get_version()` (rule in 1.1), not the git describe docstring; regenerate with `-D BCLIBC_FFI_PARSE_ONLY` (not `-D BCLIBC_API=`, which warns on the v3 header).
 
 **Checks.**
 - Regenerate ctypesgen.
