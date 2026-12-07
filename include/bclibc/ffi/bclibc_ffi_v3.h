@@ -64,7 +64,10 @@
  *    final name, never the `v3_` one). An engine operation that needs a configuration and a shot, called before
  *    `set_config` and `set_shot` have succeeded, gives BCLIBCFFI_ERR_LOGIC with "BCLIBCFFI_<function>: call
  *    set_config/set_shot first". Those two texts and "BCLIBCFFI_<function>: <reason>" are the messages that originate
- *    in this ABI; every other message is the core's.
+ *    in this ABI; every other message is the core's. Two of the reasons are fixed texts, with the INVALID_ARGUMENT status:
+ *    a key outside the range of its enum gives "BCLIBCFFI_<function>: unknown key" (`engine_integrate_at`, the sequence,
+ *    span and interpolation functions) and a method outside the values of its enum gives "BCLIBCFFI_<function>: unknown
+ *    method" (`engine_set_method`, `interpolate_trajectory_data`).
  *  - The error struct: on entry a function sets `code`, `message[0]` and the numeric members to 0 (see
  *    `BCLIBCFFI_Error`); on BCLIBCFFI_OK the whole struct (`reserved*`, the message bytes and `raw_data` / `full_data`
  *    included) is zero on return, so a reused `Error` never shows a stale failure. On a failure the members that the
@@ -728,7 +731,9 @@ extern "C"
      * (5 is set only by the single-point and zero-crossing handlers of `integrate_at`, `find_apex` and the searches,
      * whose reason is not reported). A wrapper treats any other value as an error, not as a normal end, and decides for
      * itself which of 1..4 it reports as a range error. `dense` (nullable): the accepted-step stream is APPENDED to the
-     * sequence in place, without a copy; on failure it may hold a partial stream.
+     * sequence in place, without a copy (a second integrate into the same sequence appends again; the caller creates a
+     * fresh one for a fresh stream); a FAILING integrate leaves the partial stream it had appended up to the failure
+     * (nothing is rolled back), which the caller ignores or destroys.
      *
      * `range_limit_ft` is the horizontal x (downrange) at which the integration stops, in feet (not the slant range; the
      * range limit is not tested before the third step). `range_step_ft` (feet of x) and `time_step` (seconds) are the
@@ -818,7 +823,9 @@ extern "C"
 
     /**
      * A borrowed view of the contiguous buffer (zero copy), invalidated by `append`, by an `integrate` into this
-     * sequence, and by destroy. `*out_count` receives the number of steps.
+     * sequence, and by destroy. `*out_count` receives the number of steps (`out_count` may be NULL). The pointer of an
+     * empty sequence (count 0) is unspecified: it may be NULL, and a caller does not read through it. NULL for a NULL
+     * `seq`.
      */
     BCLIBC_API const BCLIBCFFI_BaseTrajData *BCLIBCFFI_traj_seq_data(const BCLIBCFFI_TrajSeq *seq, int32_t *out_count);
 
@@ -861,8 +868,10 @@ extern "C"
     /**
      * `key` is a BCLIBCFFI_BaseTrajInterpKey. Interpolates around the step `idx` (a negative index counts from the
      * end), which must lie in 1..count-2 after that (the step needs a neighbour on each side): else
-     * BCLIBCFFI_ERR_OUT_OF_BOUNDS (f64_0 idx as normalised, f64_1 1, f64_2 count - 2). Equal key values among the three
-     * steps give BCLIBCFFI_ERR_DOMAIN (f64_0, f64_1 = the first two key values).
+     * BCLIBCFFI_ERR_OUT_OF_BOUNDS (f64_0 idx as normalised, f64_1 1, f64_2 count - 2). The payload carries the NORMALISED
+     * index (`idx + count` for a negative `idx`): the library normalises once, so a wrapper passes the index it was given
+     * and does not normalise it again (a negative index normalised twice reads the wrong step). Equal key values among
+     * the three steps give BCLIBCFFI_ERR_DOMAIN (f64_0, f64_1 = the first two key values).
      */
     BCLIBC_API int32_t BCLIBCFFI_traj_seq_interpolate_at(const BCLIBCFFI_TrajSeq *seq, int32_t idx, int32_t key, double value,
                                                          BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err);
@@ -870,7 +879,12 @@ extern "C"
     // ============================================================================
     // Span forms: for a consumer that holds its own copy of the steps (the same core code as the sequence forms, no copy;
     // the requirements and errors of the sequence forms apply to `steps`/`count`, `start_from_time` included). `steps`
-    // must be aligned for `double` (see "Alignment and byte order" above).
+    // must be aligned for `double` (see "Alignment and byte order" above). A NULL `steps` (also with a count of 0) or a
+    // negative `count` is an unacceptable argument: BCLIBCFFI_ERR_INVALID_ARGUMENT with the NULL-argument message
+    // "BCLIBCFFI_<function>: NULL argument" (a count is not a length below 0); the check comes before an unknown key.
+    // A count below 3 (also 0, with a non-NULL `steps`) is the "fewer than 3 steps" DOMAIN of the sequence forms: no payload
+    // for `traj_get_at` (f64_0 = f64_1 = 0), (count, 3) for `traj_get_at_slant_height`; `traj_interpolate_at` gives
+    // OUT_OF_BOUNDS.
     // ============================================================================
 
     /** `key` is a BCLIBCFFI_BaseTrajInterpKey. */
@@ -896,7 +910,10 @@ extern "C"
     BCLIBC_API double BCLIBCFFI_hermite(double x, double xk, double xk1, double yk, double yk1, double mk, double mk1);
     BCLIBC_API double BCLIBCFFI_interpolate_3pt(double x, double x0, double x1, double x2, double y0, double y1, double y2);
 
-    /** BCLIBCFFI_ERR_DOMAIN for a zero-width segment. */
+    /**
+     * BCLIBCFFI_ERR_DOMAIN for a zero-width segment (`x0 == x1`). The DOMAIN of this function carries NO payload (f64_0 = f64_1 = f64_2 = 0): the core reports only a status,
+     * so there are no key values to hand over. `*out` is not written on a failure.
+     */
     BCLIBC_API int32_t BCLIBCFFI_interpolate_2pt(double x, double x0, double y0, double x1, double y1, double *out,
                                                  BCLIBCFFI_Error *err);
 
@@ -914,6 +931,15 @@ extern "C"
     /**
      * 3-point interpolation of a record field (`key` is a BCLIBCFFI_TrajectoryInterpKey, `method` a BCLIBCFFI_InterpMethod: PCHIP or linear). A record carries
      * no velocity, so this stays a 3-point interpolation.
+     *
+     * Errors, in this order: a NULL argument; a `key` outside 0..15 or a `method` other than 0 (PCHIP) and 1 (LINEAR) is
+     * BCLIBCFFI_ERR_INVALID_ARGUMENT ("BCLIBCFFI_interpolate_trajectory_data: unknown key" / "unknown method"); the key
+     * BCLIBCFFI_TRAJ_KEY_FLAG (15) is a value of the enum that no interpolation can use, so it gives BCLIBCFFI_ERR_LOGIC with
+     * the core's text "Cannot interpolate by unsupported key"; a zero-width LINEAR segment gives BCLIBCFFI_ERR_DOMAIN
+     * (f64_0, f64_1 = x0, x1 of the segment) with "Linear interpolation failed: zero division". `flag` is a
+     * BCLIBCFFI_TrajFlag bitmask stored in the result: bits that are not a flag (everything outside 0..63) are ignored,
+     * the result carries `flag & 63` (as `engine_trajectory_data_from_base`). The `flag` members of `t0`, `t1`, `t2` are
+     * not read.
      */
     BCLIBC_API int32_t BCLIBCFFI_interpolate_trajectory_data(int32_t key, double value, const BCLIBCFFI_TrajectoryData *t0,
                                                              const BCLIBCFFI_TrajectoryData *t1,
