@@ -273,43 +273,6 @@ namespace
         return e->has_config && e->has_shot;
     }
 
-    // Maps a core error (returned, never thrown) to its status; the message is the core's what(), verbatim.
-    int32_t fail_core(BCLIBCFFI_Error *err, const BCLIBC_Error &error)
-    {
-        int32_t code = BCLIBCFFI_ERR_RUNTIME;
-        switch (error.kind())
-        {
-        case BCLIBC_Error::Kind::Logic:
-            code = BCLIBCFFI_ERR_LOGIC;
-            break;
-        case BCLIBC_Error::Kind::Domain:
-            code = BCLIBCFFI_ERR_DOMAIN;
-            break;
-        case BCLIBC_Error::Kind::Runtime:
-            code = BCLIBCFFI_ERR_RUNTIME;
-            break;
-        case BCLIBC_Error::Kind::OutOfRange:
-            code = BCLIBCFFI_ERR_OUT_OF_BOUNDS;
-            break;
-        case BCLIBC_Error::Kind::InvalidArgument:
-            code = BCLIBCFFI_ERR_INVALID_ARGUMENT;
-            break;
-        case BCLIBC_Error::Kind::SolverZeroFinding:
-            code = BCLIBCFFI_ERR_ZERO_FINDING;
-            break;
-        case BCLIBC_Error::Kind::SolverOutOfRange:
-            code = BCLIBCFFI_ERR_OUT_OF_RANGE;
-            break;
-        case BCLIBC_Error::Kind::SolverInterception:
-            code = BCLIBCFFI_ERR_INTERCEPTION;
-            break;
-        case BCLIBC_Error::Kind::SolverRuntime:
-            code = BCLIBCFFI_ERR_SOLVER_RUNTIME;
-            break;
-        }
-        return fail(err, code, error.what());
-    }
-
     // ------------------------------------------------------------------------------------------------------------
     // Conversions
     // ------------------------------------------------------------------------------------------------------------
@@ -361,6 +324,95 @@ namespace
             to_c(s.point, d.point);
             d.has_point = 1;
         }
+    }
+
+    // Maps a core error (returned, never thrown) to its status. The message is the core's what(), byte for byte; the
+    // payload of the kind goes to the members its status uses (header, BCLIBCFFI_Status), every other member is 0.
+    // `raw_data` / `full_data` are written only for an INTERCEPTION: the core's last valid point, whose `full_data` is
+    // already the core's from_base(raw).
+    int32_t fail_core(BCLIBCFFI_Error *err, const BCLIBC_Error &error)
+    {
+        int32_t code = BCLIBCFFI_ERR_RUNTIME;
+        switch (error.kind())
+        {
+        case BCLIBC_Error::Kind::Logic:
+            code = BCLIBCFFI_ERR_LOGIC;
+            break;
+        case BCLIBC_Error::Kind::Domain:
+            code = BCLIBCFFI_ERR_DOMAIN;
+            break;
+        case BCLIBC_Error::Kind::Runtime:
+            code = BCLIBCFFI_ERR_RUNTIME;
+            break;
+        case BCLIBC_Error::Kind::OutOfRange:
+            code = BCLIBCFFI_ERR_OUT_OF_BOUNDS;
+            break;
+        case BCLIBC_Error::Kind::InvalidArgument:
+            code = BCLIBCFFI_ERR_INVALID_ARGUMENT;
+            break;
+        case BCLIBC_Error::Kind::SolverZeroFinding:
+            code = BCLIBCFFI_ERR_ZERO_FINDING;
+            break;
+        case BCLIBC_Error::Kind::SolverOutOfRange:
+            code = BCLIBCFFI_ERR_OUT_OF_RANGE;
+            break;
+        case BCLIBC_Error::Kind::SolverInterception:
+            code = BCLIBCFFI_ERR_INTERCEPTION;
+            break;
+        case BCLIBC_Error::Kind::SolverRuntime:
+            code = BCLIBCFFI_ERR_SOLVER_RUNTIME;
+            break;
+        }
+        if (err == nullptr)
+            return code;
+        begin_failure(*err, code, error.what());
+        switch (error.kind())
+        {
+        case BCLIBC_Error::Kind::SolverOutOfRange:
+            if (const auto *p = error.payload<BCLIBC_SolverOutOfRangeError>())
+            {
+                err->f64_0 = p->requested_distance_ft;
+                err->f64_1 = p->max_range_ft;
+                err->f64_2 = p->look_angle_rad;
+            }
+            break;
+        case BCLIBC_Error::Kind::SolverZeroFinding:
+            if (const auto *p = error.payload<BCLIBC_SolverZeroFindingError>())
+            {
+                err->f64_0 = p->zero_finding_error;
+                err->f64_1 = p->last_barrel_elevation_rad;
+                err->i32_0 = p->iterations_count;
+            }
+            break;
+        case BCLIBC_Error::Kind::OutOfRange:
+            if (const auto *p = error.payload<BCLIBC_OutOfRangeError>())
+            {
+                err->f64_0 = p->requested;
+                err->f64_1 = p->minimum;
+                err->f64_2 = p->maximum;
+            }
+            break;
+        case BCLIBC_Error::Kind::Domain:
+            if (const auto *p = error.payload<BCLIBC_DomainError>())
+            {
+                err->f64_0 = p->lhs;
+                err->f64_1 = p->rhs;
+            }
+            break;
+        case BCLIBC_Error::Kind::SolverInterception:
+            if (const auto *p = error.payload<BCLIBC_SolverInterceptionError>())
+            {
+                to_c(p->raw_data, err->raw_data);
+                to_c(p->full_data, err->full_data);
+            }
+            break;
+        case BCLIBC_Error::Kind::Logic:
+        case BCLIBC_Error::Kind::Runtime:
+        case BCLIBC_Error::Kind::InvalidArgument:
+        case BCLIBC_Error::Kind::SolverRuntime:
+            break; // no payload
+        }
+        return code;
     }
 
     // ------------------------------------------------------------------------------------------------------------
