@@ -740,7 +740,7 @@ extern "C"
                                                   const BCLIBCFFI_TrajectoryData **out_records, int32_t *out_count,
                                                   int32_t *out_reason, BCLIBCFFI_Error *err);
 
-    /** `key` is a BCLIBCFFI_BaseTrajInterpKey. On BCLIBCFFI_ERR_INTERCEPTION, err->raw_data and err->full_data hold the last valid point. */
+    /** `key` is a BCLIBCFFI_BaseTrajInterpKey (0..7); another value is INVALID_ARGUMENT ("unknown key"), checked after the NULL arguments and the "call set_config/set_shot first" test, like the gravity. On BCLIBCFFI_ERR_INTERCEPTION, err->raw_data and err->full_data hold the last valid point. */
     BCLIBC_API int32_t BCLIBCFFI_engine_integrate_at(BCLIBCFFI_Engine *eng, int32_t key, double target_value,
                                                      BCLIBCFFI_BaseTrajData *raw_out, BCLIBCFFI_TrajectoryData *full_out,
                                                      BCLIBCFFI_Error *err);

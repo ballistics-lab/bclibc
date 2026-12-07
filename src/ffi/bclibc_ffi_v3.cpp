@@ -752,10 +752,11 @@ extern "C"
     {
         if (eng == nullptr || raw_out == nullptr || full_out == nullptr)
             return BCLIBCFFI_FAIL_NULL(err, "engine_integrate_at");
-        if (key < BCLIBCFFI_INTERP_KEY_TIME || key > BCLIBCFFI_INTERP_KEY_VEL_Z)
-            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_integrate_at", "unknown key");
         if (!ready(eng))
             return BCLIBCFFI_FAIL_NOT_READY(err, "engine_integrate_at");
+        // an argument of the core call, checked after the state like the gravity: NULL, state, then validation
+        if (key < BCLIBCFFI_INTERP_KEY_TIME || key > BCLIBCFFI_INTERP_KEY_VEL_Z)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_integrate_at", "unknown key");
         BCLIBC_BaseTrajData raw;
         BCLIBC_TrajectoryData full;
         const auto res = eng->eng.integrate_at(static_cast<BCLIBC_BaseTrajData_InterpKey>(key), target_value, raw, full);

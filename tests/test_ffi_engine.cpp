@@ -1678,6 +1678,72 @@ namespace v3t
     }
 
     // ----------------------------------------------------------------------------------------------------------------
+    // integrate_at: the order of the checks is NULL, then "call set_config/set_shot first" (LOGIC), then the key
+    // (INVALID_ARGUMENT, keys 0..7 valid), then the core
+    // ----------------------------------------------------------------------------------------------------------------
+    static void case_integrate_at_key()
+    {
+        const i32 bad_keys[] = {8, 9, -1, 100, 0x7fffffff, static_cast<i32>(0x80000000u)};
+        const ShotSpec spec = make_profile(kLevel);
+        // no config, no shot; a config only: LOGIC for an unknown key, whatever its value
+        {
+            Abi a;
+            Err er = junk_err();
+            V3_CHECK(BCLIBCFFI_engine_set_method(a.e, BCLIBCFFI_INTEGRATION_RK4, &er) == BCLIBCFFI_OK);
+            for (int stage = 0; stage < 2; ++stage)
+            {
+                if (stage == 1)
+                {
+                    er = junk_err();
+                    V3_CHECK(BCLIBCFFI_engine_set_config(a.e, &spec.cfg, &er) == BCLIBCFFI_OK);
+                }
+                for (size_t i = 0; i < sizeof bad_keys / sizeof bad_keys[0]; ++i)
+                {
+                    bool outs_ok = false;
+                    const Out o = abi_integrate_at(a, bad_keys[i], 0.5, &outs_ok);
+                    V3_CHECK_CTX(o.rc == BCLIBCFFI_ERR_LOGIC && o.msg == logic_msg("engine_integrate_at") && outs_ok, "stage %d key %d: rc %d \"%s\"", stage,
+                                 (int)bad_keys[i], (int)o.rc, o.msg.c_str());
+                }
+            }
+        }
+        // with a shot: INVALID_ARGUMENT "unknown key" for every value outside 0..7, the outputs untouched
+        for (int mi = 0; mi < kNumMethods; mi += 3)
+        {
+            Pair p(spec, kAllMethods[mi]);
+            for (size_t i = 0; i < sizeof bad_keys / sizeof bad_keys[0]; ++i)
+            {
+                bool outs_ok = false;
+                const Out o = abi_integrate_at(p.abi, bad_keys[i], 0.5, &outs_ok);
+                V3_CHECK_CTX(o.rc == BCLIBCFFI_ERR_INVALID_ARGUMENT && o.msg == "BCLIBCFFI_engine_integrate_at: unknown key" && outs_ok, "key %d: rc %d \"%s\"",
+                             (int)bad_keys[i], (int)o.rc, o.msg.c_str());
+                V3_CHECK(o.steps == 0); // nothing was integrated
+            }
+            // keys 0..7 are valid: never the unknown-key error (the core may still not intercept the value)
+            for (i32 key = BCLIBCFFI_INTERP_KEY_TIME; key <= BCLIBCFFI_INTERP_KEY_VEL_Z; ++key)
+            {
+                const double target = key == BCLIBCFFI_INTERP_KEY_TIME ? 0.5 : (key == BCLIBCFFI_INTERP_KEY_POS_X ? 300.0 : 0.0);
+                const Out o = abi_integrate_at(p.abi, key, target);
+                compare(o, ora_integrate_at(*p.ora, key, target), p.tag(fmt("integrate_at key %d", (int)key).c_str()));
+                V3_CHECK_CTX(o.msg != "BCLIBCFFI_engine_integrate_at: unknown key" && o.rc != BCLIBCFFI_ERR_LOGIC, "key %d: rc %d \"%s\"", (int)key, (int)o.rc, o.msg.c_str());
+            }
+            // the last key (VEL_Z, 7) in particular is accepted
+            const Out last = abi_integrate_at(p.abi, BCLIBCFFI_INTERP_KEY_VEL_Z, 0.0);
+            V3_CHECK_CTX(last.msg != "BCLIBCFFI_engine_integrate_at: unknown key", "key 7: rc %d \"%s\"", (int)last.rc, last.msg.c_str());
+        }
+        // NULL arguments come first: a NULL output is INVALID_ARGUMENT "NULL argument" even with no shot and a bad key
+        {
+            Abi a;
+            Base b;
+            Traj t;
+            Err er = junk_err();
+            V3_CHECK(BCLIBCFFI_engine_integrate_at(a.e, 99, 0.5, nullptr, &t, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT &&
+                     std::string(er.message) == null_msg("engine_integrate_at"));
+            er = junk_err();
+            V3_CHECK(BCLIBCFFI_engine_integrate_at(a.e, 99, 0.5, &b, nullptr, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT);
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------------------------------
     // Flag values outside 0..63: ignored bits (header, `integrate` / `trajectory_data_from_base`), never undefined behaviour.
     // The expected result is the core's with `flags & 63`.
     // ----------------------------------------------------------------------------------------------------------------
@@ -2222,6 +2288,7 @@ namespace v3t
         {
             V3_RUN("has_point", case_has_point);
             V3_RUN("interception", case_interception);
+            V3_RUN("integrate_at key", case_integrate_at_key);
             V3_RUN("calc_step", case_calc_step);
             V3_RUN("method NONE", case_none_method);
             V3_RUN("set_shot validation", case_set_shot_validation);
