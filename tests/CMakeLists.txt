@@ -114,7 +114,7 @@ foreach(_t test_ffi_engine test_ffi_errors)
         "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi_v3.cpp"
     )
     target_link_libraries(bclibc_${_t} PRIVATE bclibc_core)
-    target_include_directories(bclibc_${_t} PRIVATE "${BCLIBC_INCLUDE_DIR}" "${CMAKE_BINARY_DIR}/generated")
+    target_include_directories(bclibc_${_t} PRIVATE "${BCLIBC_INCLUDE_DIR}" "${BCLIBC_SRC_DIR}/ffi" "${CMAKE_BINARY_DIR}/generated")
     target_compile_definitions(bclibc_${_t} PRIVATE "BCLIBCFFI_TEST_HEADER=\"${BCLIBCFFI_V3_HEADER_REL}\"")
     target_compile_features(bclibc_${_t} PRIVATE cxx_std_17)
     add_test(NAME bclibc_${_t} COMMAND bclibc_${_t})

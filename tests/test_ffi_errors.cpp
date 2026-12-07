@@ -15,6 +15,9 @@
 // usage: test_ffi_errors
 #include "ffi_v3_harness.hpp"
 
+// The library's own core Error -> BCLIBCFFI_Error mapping (src/ffi, not installed): the tests below call the real function.
+#include "bclibc_ffi_v3_detail.hpp"
+
 namespace v3t
 {
     static const char *const kGravityText =
@@ -206,44 +209,99 @@ namespace v3t
     }
 
     // ----------------------------------------------------------------------------------------------------------------
-    // 2 (continued): the table of the plan, all 9 core kinds, written against the core's enum
+    // 2 (continued): the table of the plan, all 9 core kinds, through the library's real mapping (fail_core) with synthetic
+    // core errors that carry distinct payload values
     // ----------------------------------------------------------------------------------------------------------------
+    static bool bytes_equal(const void *a, const void *b, size_t n) { return std::memcmp(a, b, n) == 0; }
+
+    // The result of the real mapping on a junk-filled Error (0xA5 everywhere), plus the status it returned.
+    struct Mapped
+    {
+        i32 rc;
+        Err e;
+        Err junk;
+    };
+    static Mapped map_error(const bclibc::BCLIBC_Error &error)
+    {
+        Mapped m;
+        m.junk = junk_err();
+        m.e = m.junk;
+        m.rc = bclibcffi::detail::fail_core(&m.e, error);
+        return m;
+    }
+
     static void test_kind_table()
     {
         using namespace bclibc;
+        // distinct, non-zero payload values so that a swapped or dropped member shows
+        BCLIBC_BaseTrajData raw(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
+        BCLIBC_TrajectoryData full;
+        double *fp = &full.time;
+        for (int i = 0; i < 15; ++i)
+            fp[i] = 10.0 + i; // 15 consecutive doubles from `time` (layout asserted by the library)
+        full.flag = BCLIBC_TRAJ_FLAG_APEX;
+        static_assert(offsetof(BCLIBC_TrajectoryData, ogw_lb) == 14 * sizeof(double), "15 doubles");
+
         struct Row
         {
             BCLIBC_Error err;
-            i32 code;
-            const char *name;
+            i32 code; // the plan's number, written out (not computed from the header's enum)
+            const char *text;
+            double f0, f1, f2;
+            i32 i0;
         };
-        const BCLIBC_Error list[9] = {
-            BCLIBC_Error{BCLIBC_LogicError{"logic"}},
-            BCLIBC_Error{BCLIBC_DomainError{"domain", 1.0, 2.0}},
-            BCLIBC_Error{BCLIBC_RuntimeError{"runtime"}},
-            BCLIBC_Error{BCLIBC_OutOfRangeError{"out of range", 1.0, 2.0, 3.0}},
-            BCLIBC_Error{BCLIBC_InvalidArgumentError{"invalid"}},
-            BCLIBC_Error{BCLIBC_SolverZeroFindingError{"zero finding", 1.0, 2, 3.0}},
-            BCLIBC_Error{BCLIBC_SolverOutOfRangeError{"solver out of range", 1.0, 2.0, 3.0}},
-            BCLIBC_Error{BCLIBC_SolverInterceptionError{"interception", BCLIBC_BaseTrajData(), BCLIBC_TrajectoryData()}},
-            BCLIBC_Error{BCLIBC_SolverRuntimeError{"solver runtime"}},
+        const Row rows[9] = {
+            {BCLIBC_Error{BCLIBC_LogicError{"logic text"}}, 9, "logic text", 0, 0, 0, 0},
+            {BCLIBC_Error{BCLIBC_DomainError{"domain text", 1.5, 2.5}}, 6, "domain text", 1.5, 2.5, 0, 0}, // lhs, rhs
+            {BCLIBC_Error{BCLIBC_RuntimeError{"runtime text"}}, 10, "runtime text", 0, 0, 0, 0},
+            {BCLIBC_Error{BCLIBC_OutOfRangeError{"out of range text", 11.0, 22.0, 33.0}}, 8, "out of range text", 11.0, 22.0, 33.0, 0}, // requested, minimum, maximum
+            {BCLIBC_Error{BCLIBC_InvalidArgumentError{"invalid text"}}, 7, "invalid text", 0, 0, 0, 0},
+            {BCLIBC_Error{BCLIBC_SolverZeroFindingError{"zero finding text", 1.25, 7, 0.5}}, 3, "zero finding text", 1.25, 0.5, 0, 7}, // error, last elevation, iterations
+            {BCLIBC_Error{BCLIBC_SolverOutOfRangeError{"solver out of range text", 100.0, 200.0, 0.3}}, 2, "solver out of range text", 100.0, 200.0, 0.3, 0},
+            {BCLIBC_Error{BCLIBC_SolverInterceptionError{"interception text", raw, full}}, 4, "interception text", 0, 0, 0, 0},
+            {BCLIBC_Error{BCLIBC_SolverRuntimeError{"solver runtime text"}}, 1, "solver runtime text", 0, 0, 0, 0},
         };
-        // plan 1.3: Kind -> status. The column of numbers is the plan's, not computed from the enums of the header.
-        const i32 want[9] = {9 /*Logic*/, 6 /*Domain*/, 10 /*Runtime*/, 8 /*OutOfRange -> OUT_OF_BOUNDS*/, 7 /*InvalidArgument*/,
-                             3 /*SolverZeroFinding*/, 2 /*SolverOutOfRange*/, 4 /*SolverInterception*/, 1 /*SolverRuntime*/};
         for (int k = 0; k < 9; ++k)
         {
-            V3_CHECK_CTX(static_cast<int>(list[k].kind()) == k, "Kind %d is out of the order the plan table assumes", k);
-            V3_CHECK_CTX(core_code(list[k]) == want[k], "kind %d: harness table %d, plan %d", k, (int)core_code(list[k]), (int)want[k]);
+            const Row &r = rows[k];
+            V3_CHECK_CTX(static_cast<int>(r.err.kind()) == k, "Kind %d is out of the order the plan table assumes", k);
+            const Mapped m = map_error(r.err);
+            V3_CHECK_CTX(m.rc == r.code && m.e.code == r.code, "kind %d: status %d, err.code %d, plan %d", k, (int)m.rc, (int)m.e.code, (int)r.code);
+            // the harness's own table (written again) agrees with the plan
+            V3_CHECK_CTX(core_code(r.err) == r.code, "kind %d: harness table %d, plan %d", k, (int)core_code(r.err), (int)r.code);
+            V3_CHECK_CTX(std::strcmp(m.e.message, r.text) == 0, "kind %d: message \"%s\"", k, m.e.message);
+            V3_CHECK(m.e.reserved0 == 0 && m.e.reserved1 == 0);
+            V3_CHECK_CTX(same_bits(m.e.f64_0, r.f0) && same_bits(m.e.f64_1, r.f1) && same_bits(m.e.f64_2, r.f2) && m.e.i32_0 == r.i0,
+                         "kind %d payload: %g %g %g %d (want %g %g %g %d)", k, m.e.f64_0, m.e.f64_1, m.e.f64_2, (int)m.e.i32_0, r.f0, r.f1, r.f2, (int)r.i0);
+            if (k == 7)
+            {
+                // Interception: raw_data and full_data hold the core's two records, field by field; full.reserved is 0
+                const BCLIBCFFI_BaseTrajData &b = m.e.raw_data;
+                V3_CHECK(b.time == 1.0 && b.px == 2.0 && b.py == 3.0 && b.pz == 4.0 && b.vx == 5.0 && b.vy == 6.0 && b.vz == 7.0 && b.mach == 8.0);
+                const BCLIBCFFI_TrajectoryData &f = m.e.full_data;
+                const double *fd = &f.time;
+                bool same = true;
+                for (int i = 0; i < 15; ++i)
+                    same = same && fd[i] == 10.0 + i;
+                V3_CHECK(same && f.flag == BCLIBCFFI_TRAJ_FLAG_APEX && f.reserved == 0);
+            }
+            else
+            {
+                // every other kind leaves the caller's raw_data / full_data bytes alone (header, "Status codes")
+                V3_CHECK_CTX(bytes_equal(&m.e.raw_data, &m.junk.raw_data, sizeof m.e.raw_data) && bytes_equal(&m.e.full_data, &m.junk.full_data, sizeof m.e.full_data),
+                             "kind %d overwrote raw_data/full_data", k);
+            }
+            // err == NULL: the status only
+            V3_CHECK(bclibcffi::detail::fail_core(nullptr, r.err) == r.code);
         }
-        // The kinds a phase 3 operation produced above were observed with these statuses (the ABI's own mapping).
+        // The statuses a phase 3 operation produced above were observed through the ABI (the integrated mapping).
         const i32 reachable[6] = {BCLIBCFFI_ERR_LOGIC, BCLIBCFFI_ERR_INVALID_ARGUMENT, BCLIBCFFI_ERR_ZERO_FINDING,
                                   BCLIBCFFI_ERR_OUT_OF_RANGE, BCLIBCFFI_ERR_INTERCEPTION, BCLIBCFFI_ERR_SOLVER_RUNTIME};
         for (int i = 0; i < 6; ++i)
             V3_CHECK_CTX(g_seen[reachable[i]] > 0, "no operation produced status %d: the kind is not forced through the ABI", (int)reachable[i]);
         V3_CHECK(g_seen[5] == 0);
         // Domain (6), OUT_OF_BOUNDS (8) and RUNTIME (10) cannot be produced by a phase 3 operation (found by probing the
-        // shot inputs); they are forced through the phase 4 entry points when those exist.
+        // shot inputs): their mapping is checked above on synthetic errors; the phase 4 entry points force them end to end.
 #ifdef BCLIBCFFI_TEST_ERRORS_P4
         {
             double v = 0.0;
@@ -409,20 +467,46 @@ namespace v3t
     static void test_zero_finding_cut()
     {
         using namespace bclibc;
+        // The core cuts a ZeroFindingError text to 255 characters (its 256-byte payload buffer); the library cuts any
+        // message to 511 and writes NUL + zeroed tail (header: ASCII, the bytes after the terminator are 0).
         const std::string longtext(600, 'x');
         const BCLIBC_Error e{BCLIBC_SolverZeroFindingError{longtext.c_str(), 1.5, 7, 0.25}};
-        V3_CHECK(std::strlen(e.what()) == 255);
-        V3_CHECK(core_message(e).size() == 255);
-        V3_CHECK(core_code(e) == BCLIBCFFI_ERR_ZERO_FINDING);
-        // a text of exactly 255 and 256 bytes
+        V3_CHECK(std::strlen(e.what()) == 255); // the core's own cut
+        {
+            const Mapped m = map_error(e);
+            V3_CHECK(m.rc == BCLIBCFFI_ERR_ZERO_FINDING && std::strlen(m.e.message) == 255 && std::string(m.e.message) == std::string(255, 'x'));
+            for (size_t i = 255; i < sizeof m.e.message; ++i)
+                V3_CHECK_CTX(m.e.message[i] == 0, "message[%zu] = %d after the NUL", i, (int)m.e.message[i]);
+            V3_CHECK(m.e.f64_0 == 1.5 && m.e.f64_1 == 0.25 && m.e.i32_0 == 7);
+        }
+        // texts of 255 and 256 bytes
         const std::string t255(255, 'y'), t256(256, 'z');
         V3_CHECK(std::strlen(BCLIBC_Error{BCLIBC_SolverZeroFindingError{t255.c_str(), 0, 0, 0}}.what()) == 255);
         V3_CHECK(std::strlen(BCLIBC_Error{BCLIBC_SolverZeroFindingError{t256.c_str(), 0, 0, 0}}.what()) == 255);
-        // the other payloads are not cut by the core (a message of 511 bytes crosses the ABI whole; longer is cut to 511)
-        const std::string t700(700, 'q');
-        const BCLIBC_Error r{BCLIBC_SolverRuntimeError{t700.c_str()}};
-        V3_CHECK(std::strlen(r.what()) == 700);
-        V3_CHECK(core_message(r).size() == 511);
+
+        // The other payloads are not cut by the core: the library's own cut at 511 bytes, then the NUL, then zeros.
+        const size_t cap = sizeof(BCLIBCFFI_Error::message);
+        V3_CHECK(cap == 512);
+        struct Len
+        {
+            size_t n;
+            size_t kept;
+        };
+        const Len lens[] = {{0, 0}, {1, 1}, {510, 510}, {511, 511}, {512, 511}, {700, 511}, {5000, 511}};
+        for (size_t li = 0; li < sizeof lens / sizeof lens[0]; ++li)
+        {
+            std::string text(lens[li].n, 'q');
+            for (size_t i = 0; i < text.size(); ++i)
+                text[i] = static_cast<char>('a' + i % 26); // a pattern, so a shifted cut shows
+            const BCLIBC_Error r{BCLIBC_SolverRuntimeError{text.c_str()}};
+            V3_CHECK(std::strlen(r.what()) == lens[li].n);
+            const Mapped m = map_error(r);
+            V3_CHECK(m.rc == BCLIBCFFI_ERR_SOLVER_RUNTIME && m.e.code == m.rc);
+            V3_CHECK_CTX(std::memcmp(m.e.message, text.data(), lens[li].kept) == 0, "length %zu: the kept text differs", lens[li].n);
+            V3_CHECK_CTX(std::strlen(m.e.message) == lens[li].kept, "length %zu: strlen %zu, want %zu", lens[li].n, std::strlen(m.e.message), lens[li].kept);
+            for (size_t i = lens[li].kept; i < cap; ++i)
+                V3_CHECK_CTX(m.e.message[i] == 0, "length %zu: message[%zu] = %d after the NUL", lens[li].n, i, (int)m.e.message[i]);
+        }
     }
 } // namespace v3t
 
