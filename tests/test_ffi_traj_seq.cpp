@@ -46,8 +46,25 @@ void *operator new[](std::size_t n)
         std::abort();
     return p;
 }
+// The nothrow forms too: the library allocates its handles with `new (std::nothrow)`. libstdc++'s default nothrow form calls the
+// replaced operator above, but under AddressSanitizer the runtime's own nothrow form is used (an ASan allocation) and the replaced
+// delete below (free) then reports an alloc-dealloc mismatch.
+void *operator new(std::size_t n, const std::nothrow_t &) noexcept
+{
+    if (g_alloc_on)
+        ++g_alloc_count;
+    return std::malloc(n != 0 ? n : 1);
+}
+void *operator new[](std::size_t n, const std::nothrow_t &) noexcept
+{
+    if (g_alloc_on)
+        ++g_alloc_count;
+    return std::malloc(n != 0 ? n : 1);
+}
 void operator delete(void *p) noexcept { std::free(p); }
 void operator delete[](void *p) noexcept { std::free(p); }
+void operator delete(void *p, const std::nothrow_t &) noexcept { std::free(p); }
+void operator delete[](void *p, const std::nothrow_t &) noexcept { std::free(p); }
 void operator delete(void *p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
 
