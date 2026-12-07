@@ -1,8 +1,9 @@
 // ABI v3 implementation (src/ffi side of include/bclibc/ffi/bclibc_ffi_v3.h).
 //
-// Phase 2 of the ABI v3 work implements the layout table only; every other v3 function is declared in the header and
-// implemented in a later phase. This translation unit includes the v3 header and never the v2 header: the two declare
-// types of the same names with different layouts.
+// Phase 2 implemented the layout table; phase 3 (this file) implements the engine descriptor: lifecycle, state and the 12
+// operations, each a one-to-one call of the core BCLIBC_BaseEngine method behind the opaque BCLIBCFFI_Engine. This
+// translation unit includes the v3 header and never the v2 header: the two declare types of the same names with
+// different layouts.
 //
 // While v2 and v3 live in one library, the header maps four final names onto BCLIBCFFI_v3_* (see its COEXISTENCE
 // note). The definitions below are written with the final names; the header macros give them the prefixed symbol.
@@ -10,6 +11,24 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <functional>
+#include <new>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "bclibc/base_types.hpp"
+#include "bclibc/cash_karp.hpp"
+#include "bclibc/dormand_prince.hpp"
+#include "bclibc/embedded_rk45.hpp"
+#include "bclibc/engine.hpp"
+#include "bclibc/euler.hpp"
+#include "bclibc/exceptions.hpp"
+#include "bclibc/rk4.hpp"
+#include "bclibc/traj_data.hpp"
+#include "bclibc/tsitouras.hpp"
+#include "bclibc/velocity_verlet.hpp"
 
 namespace
 {
@@ -135,6 +154,227 @@ namespace
                   "BCLIBCFFI_LAYOUT_FIELD_COUNT in the header must equal the number of values of the table");
 } // namespace
 
+using namespace bclibc;
+
+// ============================================================================
+// The opaque handles
+//
+// BCLIBCFFI_Engine mirrors BCLIBC_BaseEngine (the core engine, whose config, shot and integrate function it holds) and
+// adds what the C ABI needs around it: the method value, the integrator of an adaptive method (the core engine only
+// holds a reference to it), a copy of its tolerances (the core has no getter), the two "has been set" flags that the
+// operations test, and the records buffers of `engine_integrate`. It is created on the heap, never copied or moved (the
+// engine holds a mutex and a reference into `integ`).
+//
+// BCLIBCFFI_TrajSeq is the dense trajectory (phase 4 adds its functions); `engine_integrate` appends the accepted-step
+// stream to it in place.
+// ============================================================================
+using BCLIBCFFI_AdaptiveIntegrator = std::variant<std::monostate, BCLIBC_CashKarpIntegrator, BCLIBC_DormandPrinceIntegrator,
+                                                  BCLIBC_TsitourasIntegrator>;
+
+struct BCLIBCFFI_Engine
+{
+    BCLIBC_BaseEngine eng;
+    int32_t method;
+    BCLIBCFFI_AdaptiveIntegrator integ;
+    double rtol;
+    double atol;
+    bool has_config;
+    bool has_shot;
+    std::vector<BCLIBC_TrajectoryData> records;       // what the core fills
+    std::vector<BCLIBCFFI_TrajectoryData> records_c;  // the same rows in the ABI layout: what `out_records` points into
+
+    BCLIBCFFI_Engine()
+        : method(BCLIBCFFI_INTEGRATION_NONE),
+          rtol(embedded_rk45_detail::default_tolerance),
+          atol(embedded_rk45_detail::default_tolerance),
+          has_config(false),
+          has_shot(false)
+    {
+        // The core member has no initialiser: a fresh engine must read 0 from get_step_stats.
+        eng.integration_step_count = 0;
+    }
+    BCLIBCFFI_Engine(const BCLIBCFFI_Engine &) = delete;
+    BCLIBCFFI_Engine &operator=(const BCLIBCFFI_Engine &) = delete;
+};
+
+struct BCLIBCFFI_TrajSeq
+{
+    BCLIBC_BaseTrajSeq seq;
+};
+
+namespace
+{
+    // The header's enums travel as int32_t and are cast to the core's: the values are the same (test_ffi_enums.cpp pins
+    // every constant; the ones this file casts are pinned here as well, so a renumbering stops this file from building).
+    static_assert(static_cast<int>(BCLIBCFFI_INTERP_KEY_TIME) == static_cast<int>(BCLIBC_BaseTrajData_InterpKey::TIME) &&
+                      static_cast<int>(BCLIBCFFI_INTERP_KEY_VEL_Z) == static_cast<int>(BCLIBC_BaseTrajData_InterpKey::VEL_Z),
+                  "BaseTrajData interpolation keys");
+    static_assert(static_cast<int>(BCLIBCFFI_TRAJ_FLAG_ALL) == static_cast<int>(BCLIBC_TRAJ_FLAG_ALL) &&
+                      static_cast<int>(BCLIBCFFI_TRAJ_FLAG_MRT) == static_cast<int>(BCLIBC_TRAJ_FLAG_MRT) &&
+                      static_cast<int>(BCLIBCFFI_TRAJ_FLAG_RANGE) == static_cast<int>(BCLIBC_TRAJ_FLAG_RANGE),
+                  "trajectory flags");
+    static_assert(static_cast<int>(BCLIBCFFI_TERM_HANDLER_REQUESTED_STOP) ==
+                      static_cast<int>(BCLIBC_TerminationReason::HANDLER_REQUESTED_STOP),
+                  "termination reasons");
+    static_assert(static_cast<int>(BCLIBCFFI_ZERO_INIT_DONE) == static_cast<int>(BCLIBC_ZeroInitialStatus::DONE) &&
+                      static_cast<int>(BCLIBCFFI_ZERO_INIT_CONTINUE) == static_cast<int>(BCLIBC_ZeroInitialStatus::CONTINUE),
+                  "zero-initialisation status");
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Error struct helpers
+    //
+    // Every exit of a fallible function goes through `ok` or one of the `fail*` functions, so the error struct is written
+    // exactly once per call, with no clearing on entry. `ok` zeroes the WHOLE struct (reserved members, message bytes,
+    // raw_data and full_data included). A failure writes the code, the message (NUL-terminated, the tail zeroed) and the
+    // payload members its code uses, and zeroes every other member except raw_data / full_data, which only an INTERCEPTION
+    // writes (any other code leaves the caller's bytes). `err` may be NULL: the status is then the only report.
+    // ------------------------------------------------------------------------------------------------------------
+    constexpr double kDefaultTolerance = embedded_rk45_detail::default_tolerance;
+
+    inline int32_t ok(BCLIBCFFI_Error *err)
+    {
+        if (err != nullptr)
+            std::memset(err, 0, sizeof(*err));
+        return BCLIBCFFI_OK;
+    }
+
+    inline void begin_failure(BCLIBCFFI_Error &e, int32_t code, const char *msg)
+    {
+        e.code = code;
+        e.reserved0 = 0;
+        // ASCII, truncated to 511 bytes, the bytes after the terminator zeroed
+        std::size_t n = std::strlen(msg);
+        if (n > sizeof(e.message) - 1)
+            n = sizeof(e.message) - 1;
+        std::memcpy(e.message, msg, n);
+        std::memset(e.message + n, 0, sizeof(e.message) - n);
+        e.f64_0 = 0.0;
+        e.f64_1 = 0.0;
+        e.f64_2 = 0.0;
+        e.i32_0 = 0;
+        e.reserved1 = 0;
+    }
+
+    inline int32_t fail(BCLIBCFFI_Error *err, int32_t code, const char *msg)
+    {
+        if (err != nullptr)
+            begin_failure(*err, code, msg);
+        return code;
+    }
+
+    // The two texts that originate in this ABI (header, "Status codes"): `name` is the exported name without the
+    // BCLIBCFFI_ prefix, written as a string literal at the call site.
+#define BCLIBCFFI_FAIL_NULL(err, name) fail((err), BCLIBCFFI_ERR_INVALID_ARGUMENT, "BCLIBCFFI_" name ": NULL argument")
+#define BCLIBCFFI_FAIL_NOT_READY(err, name) fail((err), BCLIBCFFI_ERR_LOGIC, "BCLIBCFFI_" name ": call set_config/set_shot first")
+#define BCLIBCFFI_FAIL_REASON(err, code, name, reason) fail((err), (code), "BCLIBCFFI_" name ": " reason)
+
+    inline bool ready(const BCLIBCFFI_Engine *e)
+    {
+        return e->has_config && e->has_shot;
+    }
+
+    // Maps a core error (returned, never thrown) to its status; the message is the core's what(), verbatim.
+    int32_t fail_core(BCLIBCFFI_Error *err, const BCLIBC_Error &error)
+    {
+        int32_t code = BCLIBCFFI_ERR_RUNTIME;
+        switch (error.kind())
+        {
+        case BCLIBC_Error::Kind::Logic:
+            code = BCLIBCFFI_ERR_LOGIC;
+            break;
+        case BCLIBC_Error::Kind::Domain:
+            code = BCLIBCFFI_ERR_DOMAIN;
+            break;
+        case BCLIBC_Error::Kind::Runtime:
+            code = BCLIBCFFI_ERR_RUNTIME;
+            break;
+        case BCLIBC_Error::Kind::OutOfRange:
+            code = BCLIBCFFI_ERR_OUT_OF_BOUNDS;
+            break;
+        case BCLIBC_Error::Kind::InvalidArgument:
+            code = BCLIBCFFI_ERR_INVALID_ARGUMENT;
+            break;
+        case BCLIBC_Error::Kind::SolverZeroFinding:
+            code = BCLIBCFFI_ERR_ZERO_FINDING;
+            break;
+        case BCLIBC_Error::Kind::SolverOutOfRange:
+            code = BCLIBCFFI_ERR_OUT_OF_RANGE;
+            break;
+        case BCLIBC_Error::Kind::SolverInterception:
+            code = BCLIBCFFI_ERR_INTERCEPTION;
+            break;
+        case BCLIBC_Error::Kind::SolverRuntime:
+            code = BCLIBCFFI_ERR_SOLVER_RUNTIME;
+            break;
+        }
+        return fail(err, code, error.what());
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Conversions
+    // ------------------------------------------------------------------------------------------------------------
+    inline void to_c(const BCLIBC_TrajectoryData &s, BCLIBCFFI_TrajectoryData &d)
+    {
+        d.time = s.time;
+        d.distance_ft = s.distance_ft;
+        d.velocity_fps = s.velocity_fps;
+        d.mach = s.mach;
+        d.height_ft = s.height_ft;
+        d.slant_height_ft = s.slant_height_ft;
+        d.drop_angle_rad = s.drop_angle_rad;
+        d.windage_ft = s.windage_ft;
+        d.windage_angle_rad = s.windage_angle_rad;
+        d.slant_distance_ft = s.slant_distance_ft;
+        d.angle_rad = s.angle_rad;
+        d.density_ratio = s.density_ratio;
+        d.drag = s.drag;
+        d.energy_ft_lb = s.energy_ft_lb;
+        d.ogw_lb = s.ogw_lb;
+        d.flag = static_cast<int32_t>(s.flag);
+        d.reserved = 0;
+    }
+
+    inline void to_c(const BCLIBC_BaseTrajData &s, BCLIBCFFI_BaseTrajData &d)
+    {
+        d.time = s.time;
+        d.px = s.px;
+        d.py = s.py;
+        d.pz = s.pz;
+        d.vx = s.vx;
+        d.vy = s.vy;
+        d.vz = s.vz;
+        d.mach = s.mach;
+    }
+
+    inline BCLIBC_BaseTrajData from_c(const BCLIBCFFI_BaseTrajData &s)
+    {
+        return BCLIBC_BaseTrajData(s.time, s.px, s.py, s.pz, s.vx, s.vy, s.vz, s.mach);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Methods
+    // ------------------------------------------------------------------------------------------------------------
+    inline bool is_adaptive(int32_t method)
+    {
+        return method == BCLIBCFFI_INTEGRATION_CASH_KARP || method == BCLIBCFFI_INTEGRATION_DORMAND_PRINCE ||
+               method == BCLIBCFFI_INTEGRATION_TSITOURAS;
+    }
+
+    // The method default of `Shot.calc_step` (before the multiplier); the method NONE takes the RK4 default.
+    inline double default_step(int32_t method)
+    {
+        switch (method)
+        {
+        case BCLIBCFFI_INTEGRATION_VELOCITY_VERLET:
+            return 0.001;
+        case BCLIBCFFI_INTEGRATION_EULER:
+            return 0.5;
+        default:
+            return 0.0025;
+        }
+    }
+} // namespace
+
 extern "C"
 {
     int32_t BCLIBCFFI_get_layout(int32_t *out, int32_t out_len)
@@ -146,5 +386,250 @@ extern "C"
                 out[i] = kLayout[i];
         }
         return kLayoutCount;
+    }
+
+    // ============================================================================
+    // Engine lifecycle
+    // ============================================================================
+    int32_t BCLIBCFFI_engine_create(BCLIBCFFI_Engine **out, BCLIBCFFI_Error *err)
+    {
+        if (out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_create");
+        *out = nullptr;
+        // No exceptions in this build: the nothrow form reports an allocation failure as NULL.
+        BCLIBCFFI_Engine *e = new (std::nothrow) BCLIBCFFI_Engine();
+        if (e == nullptr)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_RUNTIME, "engine_create", "out of memory");
+        *out = e;
+        return ok(err);
+    }
+
+    void BCLIBCFFI_engine_destroy(BCLIBCFFI_Engine *eng)
+    {
+        delete eng;
+    }
+
+    int32_t BCLIBCFFI_engine_set_method(BCLIBCFFI_Engine *eng, int32_t method, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_set_method");
+        switch (method)
+        {
+        case BCLIBCFFI_INTEGRATION_NONE:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable();
+            eng->integ.emplace<std::monostate>();
+            break;
+        case BCLIBCFFI_INTEGRATION_RK4:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(BCLIBC_integrateRK4);
+            eng->integ.emplace<std::monostate>();
+            break;
+        case BCLIBCFFI_INTEGRATION_EULER:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(BCLIBC_integrateEULER);
+            eng->integ.emplace<std::monostate>();
+            break;
+        case BCLIBCFFI_INTEGRATION_VELOCITY_VERLET:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(BCLIBC_integrateVELOCITY_VERLET);
+            eng->integ.emplace<std::monostate>();
+            break;
+        // An adaptive method builds a fresh integrator at the default tolerances, also when it is the method already
+        // set: the tolerances are reset (header, `set_method`).
+        case BCLIBCFFI_INTEGRATION_CASH_KARP:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(std::ref(eng->integ.emplace<BCLIBC_CashKarpIntegrator>()));
+            break;
+        case BCLIBCFFI_INTEGRATION_DORMAND_PRINCE:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(std::ref(eng->integ.emplace<BCLIBC_DormandPrinceIntegrator>()));
+            break;
+        case BCLIBCFFI_INTEGRATION_TSITOURAS:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(std::ref(eng->integ.emplace<BCLIBC_TsitourasIntegrator>()));
+            break;
+        default:
+            // an unknown value leaves the engine unchanged
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_method", "unknown method");
+        }
+        eng->method = method;
+        eng->rtol = kDefaultTolerance;
+        eng->atol = kDefaultTolerance;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_get_method(const BCLIBCFFI_Engine *eng)
+    {
+        return eng != nullptr ? eng->method : static_cast<int32_t>(BCLIBCFFI_INTEGRATION_NONE);
+    }
+
+    // ============================================================================
+    // Engine state
+    // ============================================================================
+    int32_t BCLIBCFFI_engine_set_config(BCLIBCFFI_Engine *eng, const BCLIBCFFI_Config *cfg, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || cfg == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_set_config");
+        // No validation here: the operations validate the gravity constant.
+        eng->eng.config = BCLIBC_Config(cfg->cStepMultiplier, cfg->cZeroFindingAccuracy, cfg->cMinimumVelocity,
+                                        cfg->cMaximumDrop, cfg->cMaxIterations, cfg->cGravityConstant,
+                                        cfg->cMinimumAltitude);
+        eng->eng.gravity_vector = BCLIBC_V3dT(0.0, cfg->cGravityConstant, 0.0);
+        eng->has_config = true;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_get_config(const BCLIBCFFI_Engine *eng, BCLIBCFFI_Config *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_get_config");
+        if (!eng->has_config)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_LOGIC, "engine_get_config", "no config set (call set_config first)");
+        const BCLIBC_Config &c = eng->eng.config;
+        out->cStepMultiplier = c.cStepMultiplier;
+        out->cZeroFindingAccuracy = c.cZeroFindingAccuracy;
+        out->cMinimumVelocity = c.cMinimumVelocity;
+        out->cMaximumDrop = c.cMaximumDrop;
+        out->cMaxIterations = c.cMaxIterations;
+        out->reserved = 0;
+        out->cGravityConstant = c.cGravityConstant;
+        out->cMinimumAltitude = c.cMinimumAltitude;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_set_shot(BCLIBCFFI_Engine *eng, const BCLIBCFFI_Shot *shot, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || shot == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_set_shot");
+        // The input contract, checked before the core is called (the core would read the arrays unchecked); a violation
+        // leaves the previous shot, and the aim it holds, untouched.
+        if (shot->drag_table_size < 2)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_shot",
+                                         "the drag table needs at least 2 points (drag_table_size < 2)");
+        if (shot->mach_data == nullptr || shot->cd_data == nullptr)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_shot",
+                                         "mach_data and cd_data must not be NULL");
+        if (shot->wind_count < 0)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_shot", "wind_count must not be negative");
+        if (shot->wind_count > 0 && shot->winds == nullptr)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_shot",
+                                         "winds must not be NULL when wind_count > 0");
+
+        // calc_step: > 0 is used as it is; <= 0 or NaN is resolved here, once, with the method and the config that are
+        // current now (the method NONE takes the RK4 default).
+        double calc_step = shot->calc_step;
+        if (!(calc_step > 0.0))
+        {
+            if (!eng->has_config)
+                return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_LOGIC, "engine_set_shot",
+                                             "a calc_step <= 0 or NaN needs set_config first (the method default times cStepMultiplier)");
+            calc_step = default_step(eng->method) * eng->eng.config.cStepMultiplier;
+        }
+
+        // BCLIBCFFI_Wind -> BCLIBC_Wind; the copy lives for the to_shot_props() call (the core copies it again into the shot).
+        std::vector<BCLIBC_Wind> winds;
+        winds.reserve(static_cast<std::size_t>(shot->wind_count));
+        for (int32_t i = 0; i < shot->wind_count; ++i)
+            winds.emplace_back(shot->winds[i].velocity_fps, shot->winds[i].direction_from_rad, shot->winds[i].until_distance_ft,
+                               shot->winds[i].max_distance_ft);
+
+        BCLIBC_Shot s;
+        s.bc = shot->bc;
+        s.weight_grain = shot->weight_grain;
+        s.diameter_inch = shot->diameter_inch;
+        s.length_inch = shot->length_inch;
+        s.muzzle_velocity_fps = shot->muzzle_velocity_fps;
+        s.stability_coefficient = 0.0; // the core computes the Miller coefficient itself
+        s.sight_height_ft = shot->sight_height_ft;
+        s.twist_inch = shot->twist_inch;
+        s.temp_c = shot->temp_c;
+        s.pressure_hpa = shot->pressure_hpa;
+        s.altitude_ft = shot->altitude_ft;
+        s.humidity = shot->humidity;
+        s.mach_data = shot->mach_data;
+        s.cd_data = shot->cd_data;
+        s.drag_table_size = shot->drag_table_size;
+        s.winds = winds.empty() ? nullptr : winds.data();
+        s.wind_count = shot->wind_count;
+        s.look_angle_rad = shot->look_angle_rad;
+        s.barrel_elevation_rad = shot->barrel_elevation_rad;
+        s.barrel_azimuth_rad = shot->barrel_azimuth_rad;
+        s.cant_angle_rad = shot->cant_angle_rad;
+        s.latitude_deg = shot->latitude_deg;
+        s.azimuth_deg = shot->azimuth_deg;
+        s.calc_step = calc_step;
+
+        auto props = s.to_shot_props();
+        if (has_error(props))
+            return fail_core(err, props.error()); // the previous shot is kept
+        eng->eng.shot = std::move(props.value());
+        eng->has_shot = true;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_set_tolerances(BCLIBCFFI_Engine *eng, double rtol, double atol, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_set_tolerances");
+        // rtol first, then atol, each validated by the core: an invalid rtol leaves both unchanged, an invalid atol leaves
+        // the rtol that was already set. The copy in the engine follows what the core accepted.
+        const auto apply = [&](auto &integrator) -> int32_t
+        {
+            const auto r = integrator.set_relative_tolerance(rtol);
+            if (has_error(r))
+                return fail_core(err, r.error());
+            eng->rtol = rtol;
+            const auto a = integrator.set_absolute_tolerance(atol);
+            if (has_error(a))
+                return fail_core(err, a.error());
+            eng->atol = atol;
+            return ok(err);
+        };
+        if (auto *p = std::get_if<BCLIBC_CashKarpIntegrator>(&eng->integ))
+            return apply(*p);
+        if (auto *p = std::get_if<BCLIBC_DormandPrinceIntegrator>(&eng->integ))
+            return apply(*p);
+        if (auto *p = std::get_if<BCLIBC_TsitourasIntegrator>(&eng->integ))
+            return apply(*p);
+        return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_tolerances",
+                                     "the method has no tolerances (adaptive methods only)");
+    }
+
+    int32_t BCLIBCFFI_engine_get_tolerances(const BCLIBCFFI_Engine *eng, double *rtol, double *atol, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || rtol == nullptr || atol == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_get_tolerances");
+        if (!is_adaptive(eng->method))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_get_tolerances",
+                                         "the method has no tolerances (adaptive methods only)");
+        *rtol = eng->rtol;
+        *atol = eng->atol;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_get_step_stats(const BCLIBCFFI_Engine *eng, BCLIBCFFI_StepStats *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_get_step_stats");
+        int accepted = 0, rejected = 0;
+        if (const auto *p = std::get_if<BCLIBC_CashKarpIntegrator>(&eng->integ))
+            p->get_stats(accepted, rejected);
+        else if (const auto *p2 = std::get_if<BCLIBC_DormandPrinceIntegrator>(&eng->integ))
+            p2->get_stats(accepted, rejected);
+        else if (const auto *p3 = std::get_if<BCLIBC_TsitourasIntegrator>(&eng->integ))
+            p3->get_stats(accepted, rejected);
+        out->integration_step_count = eng->eng.integration_step_count;
+        out->accepted = accepted;
+        out->rejected = rejected;
+        out->reserved = 0;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_trajectory_data_from_base(const BCLIBCFFI_Engine *eng, const BCLIBCFFI_BaseTrajData *raw,
+                                                       int32_t flag, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || raw == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_trajectory_data_from_base");
+        if (!eng->has_shot)
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_trajectory_data_from_base");
+        const auto r = BCLIBC_TrajectoryData::from_base(eng->eng.shot, from_c(*raw), static_cast<BCLIBC_TrajFlag>(flag));
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(r.value(), *out);
+        return ok(err);
     }
 }

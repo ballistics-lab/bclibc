@@ -137,6 +137,14 @@ add_library(bclibc_ffi SHARED
     "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp"
     "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi_v3.cpp")
 
+# While both ABIs live in one library, the v2 and v3 headers declare types of the same names with different layouts (the
+# COEXISTENCE note of bclibc_ffi_v3.h). Under LTO, gcc compares those types across translation units and reports them as
+# One Definition Rule violations (-Wodr). The v3 unit is therefore kept out of LTO (it only calls into the core, so nothing
+# of its cost is lost); this goes away with the v2 API in phase 5.
+if(NOT MSVC)
+    set_source_files_properties("${BCLIBC_SRC_DIR}/ffi/bclibc_ffi_v3.cpp" PROPERTIES COMPILE_OPTIONS "-fno-lto")
+endif()
+
 # Add generated folder to include paths for FFI
 target_include_directories(bclibc_ffi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 # The public header (bclibc/ffi/bclibc_ffi.h) travels with the target, so a consumer of bclibc::bclibc_ffi finds it
