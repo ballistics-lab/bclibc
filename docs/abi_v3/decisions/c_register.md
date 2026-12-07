@@ -52,3 +52,8 @@ ABI v3 decisions 2026-12-03 (see docs_todo.md block of the same name and plan_v3
 ## ABI v3 header contract decisions (phase 2 close)
 - `BCLIBCFFI_get_tolerances` on a non-adaptive engine returns `BCLIBCFFI_ERR_INVALID_ARGUMENT` (symmetric with `set_tolerances`). Decided by the user.
 - `BCLIBCFFI_get_version` stays the `git describe` of the build. The "starts with MAJOR.MINOR.PATCH" guarantee holds once the maintainer tags `v3.0.0`; the tag is created only when the maintainer decides (never by an agent). Until then an untagged build reports the describe of the previous tag, and consumers must not rely on the prefix. The numeric ABI version is `BCLIBCFFI_ABI_VERSION_*`. Decided by the user.
+
+## Orchestration decisions (2026-12-07, user)
+- Phase 4 starts without waiting for the phase 3 CI result.
+- ctypes base for step P3: `feat/ctypes-package@cbf4c80` (plan 2.2 and decision C7 are written for it); the `claude/cabi-cython-prototype` copy is not the base.
+- Phase 7 (py exts on v3) stacks on `test/interpolation-spec` (the spec branch of PR #390), not on origin/master.
