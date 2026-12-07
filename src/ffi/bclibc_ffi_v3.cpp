@@ -186,8 +186,11 @@ struct BCLIBCFFI_Engine
     bool has_shot;
     std::vector<BCLIBC_TrajectoryData> records;       // what the core fills
     // The same rows in the ABI layout: what `out_records` points into. A plain array grown with the nothrow `new[]`, which
-    // does not zero the rows (a vector's resize would, and every row is written right after); the capacity is kept.
-    std::unique_ptr<BCLIBCFFI_TrajectoryData[]> records_c;
+    // does not zero the rows (a vector's resize would, and every row is written right after); the capacity is kept. A raw
+    // pointer, not a smart pointer or a vector: no standard template is instantiated over BCLIBCFFI_TrajectoryData, a type
+    // that the v2 header also declares (with another layout) and whose instantiation would be a weak symbol of the same name
+    // in both translation units of the library (roadmap phase 4 gate addition 2).
+    BCLIBCFFI_TrajectoryData *records_c;
     std::size_t records_c_capacity;
 
     BCLIBCFFI_Engine()
@@ -196,11 +199,13 @@ struct BCLIBCFFI_Engine
           atol(embedded_rk45_detail::default_tolerance),
           has_config(false),
           has_shot(false),
+          records_c(nullptr),
           records_c_capacity(0)
     {
         // The core member has no initialiser: a fresh engine must read 0 from get_step_stats.
         eng.integration_step_count = 0;
     }
+    ~BCLIBCFFI_Engine() { delete[] records_c; }
     BCLIBCFFI_Engine(const BCLIBCFFI_Engine &) = delete;
     BCLIBCFFI_Engine &operator=(const BCLIBCFFI_Engine &) = delete;
 };
@@ -663,15 +668,16 @@ extern "C"
             std::size_t cap = eng->records_c_capacity * 2;
             if (cap < n)
                 cap = n;
-            std::unique_ptr<BCLIBCFFI_TrajectoryData[]> rows(new (std::nothrow) BCLIBCFFI_TrajectoryData[cap]);
-            if (!rows)
+            BCLIBCFFI_TrajectoryData *rows = new (std::nothrow) BCLIBCFFI_TrajectoryData[cap];
+            if (rows == nullptr)
                 return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_RUNTIME, "engine_integrate", "out of memory");
-            eng->records_c = std::move(rows);
+            delete[] eng->records_c;
+            eng->records_c = rows;
             eng->records_c_capacity = cap;
         }
         for (std::size_t i = 0; i < n; ++i)
             to_c(eng->records[i], eng->records_c[i]);
-        *out_records = n != 0 ? eng->records_c.get() : nullptr;
+        *out_records = n != 0 ? eng->records_c : nullptr;
         *out_count = static_cast<int32_t>(n);
         *out_reason = static_cast<int32_t>(reason);
         return ok(err);
