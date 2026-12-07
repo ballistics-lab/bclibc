@@ -2430,44 +2430,7 @@ namespace v3t
             }
     }
 
-    // ----------------------------------------------------------------------------------------------------------------
-    // Dense output (phase 4 symbols: the sequence handle). Off unless BCLIBCFFI_TEST_TRAJ_SEQ is defined, because
-    // `traj_seq_*` belong to phase 4; phase 3 passes dense == NULL.
-    // ----------------------------------------------------------------------------------------------------------------
-#ifdef BCLIBCFFI_TEST_TRAJ_SEQ
-    static void case_dense()
-    {
-        for (int mi = 0; mi < kNumMethods; ++mi)
-        {
-            Pair p(make_profile(kLevel), kAllMethods[mi]);
-            BCLIBCFFI_TrajSeq *seq = nullptr;
-            Err er = junk_err();
-            V3_CHECK(BCLIBCFFI_traj_seq_create(&seq, &er) == BCLIBCFFI_OK && seq != nullptr);
-            const Traj *recs = nullptr;
-            i32 count = 0, reason = 0;
-            V3_CHECK(BCLIBCFFI_engine_integrate(p.abi.e, 1000.0 * kFt, 100.0 * kFt, 0.0, BCLIBCFFI_TRAJ_FLAG_RANGE, seq, &recs, &count, &reason, &er) == BCLIBCFFI_OK);
-            bclibc::BCLIBC_BaseTrajSeq dense;
-            std::vector<bclibc::BCLIBC_TrajectoryData> core_recs;
-            bclibc::BCLIBC_TerminationReason cr;
-            V3_CHECK(!bclibc::has_error(p.ora->eng.integrate_filtered(1000.0 * kFt, 100.0 * kFt, 0.0, bclibc::BCLIBC_TRAJ_FLAG_RANGE, core_recs, cr, &dense)));
-            i32 n = 0;
-            const Base *steps = BCLIBCFFI_traj_seq_data(seq, &n);
-            V3_CHECK(n > 0 && n == static_cast<i32>(dense.get_length()));
-            for (i32 i = 0; i < n; ++i)
-            {
-                const auto item = dense[static_cast<ssize_t>(i)];
-                if (bclibc::has_error(item))
-                {
-                    V3_CHECK(false);
-                    break;
-                }
-                const bclibc::BCLIBC_BaseTrajData &c = item.value().get();
-                V3_CHECK(same_bits(steps[i].time, c.time) && same_bits(steps[i].px, c.px) && same_bits(steps[i].vy, c.vy) && same_bits(steps[i].mach, c.mach));
-            }
-            BCLIBCFFI_traj_seq_destroy(seq);
-        }
-    }
-#endif
+    // Dense output (engine_integrate with a TrajSeq) is tested in test_ffi_traj_seq.cpp (phase 4); this file passes dense == NULL.
 
     // ----------------------------------------------------------------------------------------------------------------
     // main
@@ -2526,9 +2489,6 @@ namespace v3t
             V3_RUN("cant", case_cant);
             V3_RUN("max range brackets", case_max_range_brackets);
             V3_RUN("zero-finding payloads", case_zero_finding);
-#ifdef BCLIBCFFI_TEST_TRAJ_SEQ
-            V3_RUN("dense output", case_dense);
-#endif
         }
         return finish("test_ffi_engine");
     }

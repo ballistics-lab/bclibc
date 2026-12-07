@@ -107,7 +107,7 @@ endif()
 #   test_ffi_errors.cpp  Error.message verbatim, the 9 core kinds, payloads, no status 5, NULL arguments, err == NULL
 #   test_ffi_enums.cpp   compile-time only: the v3 enums against the core's (no ABI function)
 # Both runtime tests take minutes under Debug + ASan (a search is 30 to 100 integrations, run on the ABI path and on the core path).
-foreach(_t test_ffi_engine test_ffi_errors)
+foreach(_t test_ffi_engine test_ffi_errors test_ffi_traj_seq test_ffi_helpers)
     add_executable(bclibc_${_t}
         ${_t}.cpp
         "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp"
@@ -121,6 +121,48 @@ foreach(_t test_ffi_engine test_ffi_errors)
 endforeach()
 set_tests_properties(bclibc_test_ffi_engine PROPERTIES TIMEOUT 1800)
 set_tests_properties(bclibc_test_ffi_errors PROPERTIES TIMEOUT 900)
+
+# ABI v3 phase 4 (dense TrajSeq, span free functions, stateless helpers); written before the implementation, RED until it lands
+# (the link fails on the traj_seq_* / traj_interpolate_at symbols and the v3 helper definitions).
+#   test_ffi_traj_seq.cpp  argument cases | dense | golden | all. cases: status codes, payloads, start_from_time, Hermite cases, no
+#                          dense copy (an operator new counter), NULL / err == NULL. dense: engine_integrate into a TrajSeq against
+#                          integrate_filtered(..., &dense) for 6 methods, append, partial stream after a failure. golden: the
+#                          57bc92f dense.txt as hashes (ffi_p4_golden.inc, made by golden/make_ffi_p4_golden.py).
+#   test_ffi_helpers.cpp   get_correction, calculate_energy, calculate_ogw, hermite, interpolate_2pt/3pt, base_traj_interpolate,
+#                          interpolate_trajectory_data against the core (bit for bit) and the goldens.
+# Explicit TIMEOUTs: Debug + ASan runs the integrations several times slower.
+add_test(NAME bclibc_test_ffi_traj_seq_cases COMMAND bclibc_test_ffi_traj_seq cases)
+add_test(NAME bclibc_test_ffi_traj_seq_dense COMMAND bclibc_test_ffi_traj_seq dense)
+add_test(NAME bclibc_test_ffi_traj_seq_golden COMMAND bclibc_test_ffi_traj_seq golden)
+# The foreach above also registered bclibc_test_ffi_traj_seq and bclibc_test_ffi_helpers; the first is replaced by the three suite
+# entries (a failure names its suite), so it is disabled.
+set_tests_properties(bclibc_test_ffi_traj_seq PROPERTIES DISABLED TRUE)  # the three entries below run the suites
+set_tests_properties(bclibc_test_ffi_traj_seq_cases PROPERTIES TIMEOUT 900)
+set_tests_properties(bclibc_test_ffi_traj_seq_dense PROPERTIES TIMEOUT 1800)
+set_tests_properties(bclibc_test_ffi_traj_seq_golden PROPERTIES TIMEOUT 3600)
+set_tests_properties(bclibc_test_ffi_helpers PROPERTIES TIMEOUT 900)
+
+# The phase 4 symbols through the shared library, and the exported names of the four v2 colliders (dlsym on POSIX).
+add_executable(bclibc_test_ffi_v3_shared test_ffi_v3_shared.cpp)
+target_link_libraries(bclibc_test_ffi_v3_shared PRIVATE bclibc_ffi ${CMAKE_DL_LIBS})
+target_include_directories(bclibc_test_ffi_v3_shared PRIVATE "${BCLIBC_INCLUDE_DIR}")
+target_compile_features(bclibc_test_ffi_v3_shared PRIVATE cxx_std_17)
+add_test(NAME bclibc_test_ffi_v3_shared COMMAND bclibc_test_ffi_v3_shared)
+set_tests_properties(bclibc_test_ffi_v3_shared PROPERTIES TIMEOUT 120)
+
+# The header with BCLIBC_FFI_PARSE_ONLY (C99 and C++17) and the v2 + v3 in one translation unit (both orders): compiler runs.
+# (no C compiler enabled: the C++ driver compiles the C cases with -x c / /TC)
+if(CMAKE_C_COMPILER)
+    set(_hdr_cc "${CMAKE_C_COMPILER}")
+else()
+    set(_hdr_cc "${CMAKE_CXX_COMPILER}")
+endif()
+add_test(NAME bclibc_ffi_v3_header_compile
+    COMMAND ${CMAKE_COMMAND} -DCC=${_hdr_cc} -DCXX=${CMAKE_CXX_COMPILER}
+            -DINCLUDE_DIR=${BCLIBC_INCLUDE_DIR} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/header_compile -DMSVC=${MSVC}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_v3_header_compile.cmake")
+set_tests_properties(bclibc_ffi_v3_header_compile PROPERTIES TIMEOUT 120)
 
 add_executable(bclibc_test_ffi_enums test_ffi_enums.cpp)
 target_link_libraries(bclibc_test_ffi_enums PRIVATE bclibc_core)
@@ -455,7 +497,9 @@ if(WIN32)
         bclibc_test_exact_cant
         bclibc_test_cant_max_range_bracket
         bclibc_test_ffi_engine
-        bclibc_test_ffi_errors)
+        bclibc_test_ffi_errors
+        bclibc_test_ffi_traj_seq
+        bclibc_test_ffi_helpers)
         if(TARGET ${_t})
             target_compile_definitions(${_t} PRIVATE BCLIBC_FFI_EXPORT)
         endif()
@@ -476,7 +520,8 @@ if(WIN32)
         bclibc_test_ffi_adaptive
         bclibc_test_zero_limits
         bclibc_test_ffi_fixed_stats
-        bclibc_test_ffi_layout)
+        bclibc_test_ffi_layout
+        bclibc_test_ffi_v3_shared)
         if(TARGET ${_t})
             list(APPEND _ffi_dll_tests ${_t})
         endif()

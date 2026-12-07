@@ -4,8 +4,8 @@
 //      with the direct-core path of the shared harness and with the literal texts of the core.
 //   2. Every core Error::Kind has its status (all 9). The kinds a phase 3 operation can produce are forced through the ABI
 //      and observed; the others (Domain, OutOfRange, Runtime) are reachable only through the dense/helper entry points of
-//      phase 4 (or not at all) and are checked against the plan's table here; the phase 4 routes are compiled in with
-//      -DBCLIBCFFI_TEST_ERRORS_P4.
+//      phase 4 (or not at all): the sequence and helper entry points force Domain and OutOfBounds end to end here; the mapping of
+//      every kind is also checked against the plan's table.
 //   3. The payload fields of out-of-range, zero-finding and interception errors, bit for bit against the core's.
 //   4. No entry point returns 5 (the v2 GENERIC slot), whatever the failure.
 //   5. NULL arguments and err == NULL.
@@ -302,22 +302,48 @@ namespace v3t
         V3_CHECK(g_seen[5] == 0);
         // Domain (6), OUT_OF_BOUNDS (8) and RUNTIME (10) cannot be produced by a phase 3 operation (found by probing the
         // shot inputs): their mapping is checked above on synthetic errors; the phase 4 entry points force them end to end.
-#ifdef BCLIBCFFI_TEST_ERRORS_P4
         {
+            // DOMAIN (6): interpolate_2pt with equal key values; no payload (the core status carries none)
             double v = 0.0;
             Err er = junk_err();
-            const i32 d = BCLIBCFFI_interpolate_2pt(1.0, 1.0, 5.0, 1.0, 6.0, &v, &er); // equal key values
-            V3_CHECK(d == BCLIBCFFI_ERR_DOMAIN && er.code == BCLIBCFFI_ERR_DOMAIN && er.f64_0 == 1.0 && er.f64_1 == 1.0);
+            const i32 d = BCLIBCFFI_interpolate_2pt(1.0, 1.0, 5.0, 1.0, 6.0, &v, &er);
+            V3_CHECK(d == BCLIBCFFI_ERR_DOMAIN && er.code == BCLIBCFFI_ERR_DOMAIN && er.f64_0 == 0.0 && er.f64_1 == 0.0 && er.f64_2 == 0.0 && er.message[0] != '\0');
+            ++g_seen[BCLIBCFFI_ERR_DOMAIN];
+            // DOMAIN with a payload: base_traj_interpolate on equal key values, f64_0/f64_1 = the first two key values
+            Base p3[3];
+            std::memset(p3, 0, sizeof p3);
+            p3[0].time = 0.25;
+            p3[1].time = 0.25;
+            p3[2].time = 1.0;
+            Base ob;
+            er = junk_err();
+            V3_CHECK(BCLIBCFFI_base_traj_interpolate(BCLIBCFFI_INTERP_KEY_TIME, 0.5, &p3[0], &p3[1], &p3[2], &ob, &er) == BCLIBCFFI_ERR_DOMAIN && er.f64_0 == 0.25 && er.f64_1 == 0.25 && er.f64_2 == 0.0);
+            // OUT_OF_BOUNDS (8): an index outside the data (f64: idx as passed, 0, count - 1), a value outside the key range
             BCLIBCFFI_TrajSeq *seq = nullptr;
             er = junk_err();
             V3_CHECK(BCLIBCFFI_traj_seq_create(&seq, &er) == BCLIBCFFI_OK);
+            for (int i = 0; i < 4; ++i)
+            {
+                Base q;
+                std::memset(&q, 0, sizeof q);
+                q.time = 0.5 * i;
+                q.px = 10.0 * i;
+                q.vx = 20.0;
+                V3_CHECK(BCLIBCFFI_traj_seq_append(seq, &q, nullptr) == BCLIBCFFI_OK);
+            }
             Base b;
             er = junk_err();
             const i32 o = BCLIBCFFI_traj_seq_get(seq, 5, &b, &er);
-            V3_CHECK(o == BCLIBCFFI_ERR_OUT_OF_BOUNDS && er.code == BCLIBCFFI_ERR_OUT_OF_BOUNDS && er.f64_0 == 5.0);
+            V3_CHECK(o == BCLIBCFFI_ERR_OUT_OF_BOUNDS && er.code == BCLIBCFFI_ERR_OUT_OF_BOUNDS && er.f64_0 == 5.0 && er.f64_1 == 0.0 && er.f64_2 == 3.0);
+            ++g_seen[BCLIBCFFI_ERR_OUT_OF_BOUNDS];
+            er = junk_err();
+            V3_CHECK(BCLIBCFFI_traj_seq_get_at(seq, BCLIBCFFI_INTERP_KEY_TIME, 9.0, 0.0, &b, &er) == BCLIBCFFI_ERR_OUT_OF_BOUNDS && er.f64_0 == 9.0 && er.f64_1 == 0.0 && er.f64_2 == 1.5);
+            // no engine operation and no sequence function returns the reserved 5 or RUNTIME-less garbage: every status is a known one
+            V3_CHECK(er.code != 5);
             BCLIBCFFI_traj_seq_destroy(seq);
+            // RUNTIME (10) end to end needs a failing integrate that the core reports as a solver runtime error: see test_ffi_traj_seq
+            // (case_dense_failures); the mapping of the kind itself is the synthetic check above.
         }
-#endif
     }
 
     // ----------------------------------------------------------------------------------------------------------------
