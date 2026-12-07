@@ -351,6 +351,18 @@ namespace
         return BCLIBC_BaseTrajData(s.time, s.px, s.py, s.pz, s.vx, s.vy, s.vz, s.mach);
     }
 
+    // A fast-path result (has_point == 0) has `point` written as ALL ZERO BYTES, the reserved member 0.
+    inline void to_c(const BCLIBC_ZeroPointResult &s, BCLIBCFFI_ZeroPointResult &d)
+    {
+        std::memset(&d, 0, sizeof(d));
+        d.angle_rad = s.angle_rad;
+        if (s.has_point)
+        {
+            to_c(s.point, d.point);
+            d.has_point = 1;
+        }
+    }
+
     // ------------------------------------------------------------------------------------------------------------
     // Methods
     // ------------------------------------------------------------------------------------------------------------
@@ -630,6 +642,214 @@ extern "C"
         if (has_error(r))
             return fail_core(err, r.error());
         to_c(r.value(), *out);
+        return ok(err);
+    }
+
+    // ============================================================================
+    // Engine operations: the core engine method of the same name (`range_for_angle` is the core's
+    // `range_for_angle_checked`). Each tests, in this order: a NULL argument, a config and a shot (set), then the core
+    // runs and validates the gravity constant itself. The out-parameters are written only on success.
+    // ============================================================================
+    int32_t BCLIBCFFI_engine_integrate(BCLIBCFFI_Engine *eng, double range_limit_ft, double range_step_ft, double time_step,
+                                       int32_t filter_flags, BCLIBCFFI_TrajSeq *dense, const BCLIBCFFI_TrajectoryData **out_records,
+                                       int32_t *out_count, int32_t *out_reason, BCLIBCFFI_Error *err)
+    {
+        // First set to NULL / 0 / 0, so that a failure leaves them defined (also for a NULL engine).
+        if (out_records != nullptr)
+            *out_records = nullptr;
+        if (out_count != nullptr)
+            *out_count = 0;
+        if (out_reason != nullptr)
+            *out_reason = 0;
+        if (eng == nullptr || out_records == nullptr || out_count == nullptr || out_reason == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_integrate");
+        // The rows of the previous integrate end here, whether this one succeeds or fails (the buffers are kept, not freed).
+        eng->records.clear();
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_integrate");
+        BCLIBC_TerminationReason reason = BCLIBC_TerminationReason::NO_TERMINATE;
+        const auto res = eng->eng.integrate_filtered(range_limit_ft, range_step_ft, time_step,
+                                                     static_cast<BCLIBC_TrajFlag>(filter_flags), eng->records, reason,
+                                                     dense != nullptr ? &dense->seq : nullptr);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        const std::size_t n = eng->records.size();
+        eng->records_c.resize(n);
+        for (std::size_t i = 0; i < n; ++i)
+            to_c(eng->records[i], eng->records_c[i]);
+        *out_records = n != 0 ? eng->records_c.data() : nullptr;
+        *out_count = static_cast<int32_t>(n);
+        *out_reason = static_cast<int32_t>(reason);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_integrate_at(BCLIBCFFI_Engine *eng, int32_t key, double target_value, BCLIBCFFI_BaseTrajData *raw_out,
+                                          BCLIBCFFI_TrajectoryData *full_out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || raw_out == nullptr || full_out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_integrate_at");
+        if (key < BCLIBCFFI_INTERP_KEY_TIME || key > BCLIBCFFI_INTERP_KEY_VEL_Z)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_integrate_at", "unknown key");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_integrate_at");
+        BCLIBC_BaseTrajData raw;
+        BCLIBC_TrajectoryData full;
+        const auto res = eng->eng.integrate_at(static_cast<BCLIBC_BaseTrajData_InterpKey>(key), target_value, raw, full);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        to_c(raw, *raw_out);
+        to_c(full, *full_out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_find_apex(BCLIBCFFI_Engine *eng, BCLIBCFFI_BaseTrajData *apex_out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || apex_out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_find_apex");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_find_apex");
+        BCLIBC_BaseTrajData apex;
+        const auto res = eng->eng.find_apex(apex);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        to_c(apex, *apex_out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_error_at_distance(BCLIBCFFI_Engine *eng, double angle_rad, double target_x_ft, double target_y_ft,
+                                               double *out_error_ft, BCLIBCFFI_BaseTrajData *hit_out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out_error_ft == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_error_at_distance");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_error_at_distance");
+        BCLIBC_BaseTrajData hit;
+        const auto res = eng->eng.error_at_distance(angle_rad, target_x_ft, target_y_ft, hit_out != nullptr ? &hit : nullptr);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        *out_error_ft = res.value();
+        if (hit_out != nullptr)
+            to_c(hit, *hit_out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_init_zero_calculation(BCLIBCFFI_Engine *eng, double distance_ft, double apex_is_max_range_rad,
+                                                   double allowed_zero_error_ft, BCLIBCFFI_ZeroInit *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_init_zero_calculation");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_init_zero_calculation");
+        BCLIBC_ZeroInitialData data;
+        const auto res = eng->eng.init_zero_calculation(distance_ft, apex_is_max_range_rad, allowed_zero_error_ft, data);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        out->status = data.status == BCLIBC_ZeroInitialStatus::DONE ? BCLIBCFFI_ZERO_INIT_DONE : BCLIBCFFI_ZERO_INIT_CONTINUE;
+        out->reserved = 0;
+        out->look_angle_rad = data.look_angle_rad;
+        out->slant_range_ft = data.slant_range_ft;
+        out->target_x_ft = data.target_x_ft;
+        out->target_y_ft = data.target_y_ft;
+        out->start_height_ft = data.start_height_ft;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_find_max_range(BCLIBCFFI_Engine *eng, double low_angle_deg, double high_angle_deg,
+                                            double apex_is_max_range_rad, BCLIBCFFI_MaxRangeResult *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_find_max_range");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_find_max_range");
+        const auto res = eng->eng.find_max_range(low_angle_deg, high_angle_deg, apex_is_max_range_rad);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        out->max_range_ft = res.value().max_range_ft;
+        out->angle_at_max_rad = res.value().angle_at_max_rad;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_zero_angle_with_fallback(BCLIBCFFI_Engine *eng, double distance_ft, double apex_is_max_range_rad,
+                                                      double allowed_zero_error_ft, double *out_angle_rad, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out_angle_rad == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_zero_angle_with_fallback");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_zero_angle_with_fallback");
+        const auto res = eng->eng.zero_angle_with_fallback(distance_ft, apex_is_max_range_rad, allowed_zero_error_ft);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        *out_angle_rad = res.value();
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_zero_angle(BCLIBCFFI_Engine *eng, double distance_ft, double apex_is_max_range_rad,
+                                        double allowed_zero_error_ft, double *out_angle_rad, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out_angle_rad == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_zero_angle");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_zero_angle");
+        const auto res = eng->eng.zero_angle(distance_ft, apex_is_max_range_rad, allowed_zero_error_ft);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        *out_angle_rad = res.value();
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_find_zero_angle(BCLIBCFFI_Engine *eng, double distance_ft, int32_t lofted, double apex_is_max_range_rad,
+                                             double allowed_zero_error_ft, double *out_angle_rad, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out_angle_rad == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_find_zero_angle");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_find_zero_angle");
+        const auto res = eng->eng.find_zero_angle(distance_ft, lofted != 0 ? 1 : 0, apex_is_max_range_rad, allowed_zero_error_ft);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        *out_angle_rad = res.value();
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_zero_point_with_fallback(BCLIBCFFI_Engine *eng, double distance_ft, double apex_is_max_range_rad,
+                                                      double allowed_zero_error_ft, BCLIBCFFI_ZeroPointResult *out,
+                                                      BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_zero_point_with_fallback");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_zero_point_with_fallback");
+        const auto res = eng->eng.zero_point_with_fallback(distance_ft, apex_is_max_range_rad, allowed_zero_error_ft);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        to_c(res.value(), *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_find_zero_point(BCLIBCFFI_Engine *eng, double distance_ft, int32_t lofted, double apex_is_max_range_rad,
+                                             double allowed_zero_error_ft, BCLIBCFFI_ZeroPointResult *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_find_zero_point");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_find_zero_point");
+        const auto res = eng->eng.find_zero_point(distance_ft, lofted != 0 ? 1 : 0, apex_is_max_range_rad, allowed_zero_error_ft);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        to_c(res.value(), *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_range_for_angle(BCLIBCFFI_Engine *eng, double angle_rad, double *out_slant_range_ft, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out_slant_range_ft == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_range_for_angle");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_range_for_angle");
+        const auto res = eng->eng.range_for_angle_checked(angle_rad);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        *out_slant_range_ft = res.value();
         return ok(err);
     }
 }
