@@ -3,11 +3,11 @@
 #define BCLIBC_FFI_PARSE_ONLY
 #include "bclibc/ffi/bclibc_ffi_v3.h"
 
-#define BCLIBC_T_STR2(...) #__VA_ARGS__
-#define BCLIBC_T_STR(...) BCLIBC_T_STR2(__VA_ARGS__)
+#define BCLIBC_T_STR2(x) #x
+#define BCLIBC_T_STR(x) BCLIBC_T_STR2(. x .) /* dots keep the argument non-empty: MSVC drops an empty stringification */
 
-/* BCLIBC_API expands to nothing: the string of its expansion is "" (size 1). A visibility attribute or a declspec makes it larger. */
-typedef char bclibc_api_is_empty[(sizeof(BCLIBC_T_STR(BCLIBC_API)) == 1) ? 1 : -1];
+/* BCLIBC_API expands to nothing: the string of ". ." / ".." is at most 4 bytes with the NUL. A visibility attribute or a declspec makes it larger. */
+typedef char bclibc_api_is_empty[(sizeof(BCLIBC_T_STR(BCLIBC_API)) <= 4) ? 1 : -1];
 
 /* the declarations are all there: take the size of types and use a few enums */
 typedef char bclibc_has_error_type[(sizeof(BCLIBCFFI_Error) > 0) ? 1 : -1];
