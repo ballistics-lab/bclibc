@@ -48,7 +48,7 @@ extern "C"
     /**
      * @brief Returns the library version string.
      */
-    BCLIBC_API const char *BCLIBCFFI_get_version();
+    BCLIBC_API const char *BCLIBCFFI_get_version(void);
 
     // ============================================================================
     // Error codes

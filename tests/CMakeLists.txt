@@ -151,17 +151,14 @@ add_test(NAME bclibc_test_ffi_v3_shared COMMAND bclibc_test_ffi_v3_shared)
 set_tests_properties(bclibc_test_ffi_v3_shared PROPERTIES TIMEOUT 120)
 
 # The header with BCLIBC_FFI_PARSE_ONLY (C99 and C++17) and the v2 + v3 in one translation unit (both orders): compiler runs.
-# (no C compiler enabled: the C++ driver compiles the C cases with -x c / /TC)
-if(CMAKE_C_COMPILER)
-    set(_hdr_cc "${CMAKE_C_COMPILER}")
-else()
-    set(_hdr_cc "${CMAKE_CXX_COMPILER}")
-endif()
+# The cases are compiled by try_compile() while CMake configures, with the configured C / C++ compilers, their flags and the
+# environment of the generator (a hand-made `cl` call from ctest has no INCLUDE / LIB on Windows); the ctest entry reports the result.
+include("${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_v3_header_compile.cmake")
+bclibc_check_ffi_headers("${BCLIBC_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/header_compile" "${CMAKE_CURRENT_BINARY_DIR}/header_compile_result.txt")
 add_test(NAME bclibc_ffi_v3_header_compile
-    COMMAND ${CMAKE_COMMAND} -DCC=${_hdr_cc} -DCXX=${CMAKE_CXX_COMPILER}
-            -DINCLUDE_DIR=${BCLIBC_INCLUDE_DIR} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
-            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/header_compile -DMSVC=${MSVC}
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_v3_header_compile.cmake")
+    COMMAND ${CMAKE_COMMAND} -DRESULT_FILE=${CMAKE_CURRENT_BINARY_DIR}/header_compile_result.txt
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/report_ffi_v3_header_compile.cmake")
 set_tests_properties(bclibc_ffi_v3_header_compile PROPERTIES TIMEOUT 120)
 
 add_executable(bclibc_test_ffi_enums test_ffi_enums.cpp)
