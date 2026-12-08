@@ -8,6 +8,13 @@ baselines: traj.txt sha256 83911c5b..., dense.txt 03aa078f..., helpers.txt e7f23
 stream hash of every request, the hashed answers of the dense/interpolation queries of 12 combinations, and the literal values of
 the stateless helpers. The test (test_ffi_traj_seq.cpp, test_ffi_helpers.cpp) regenerates the queries in the same order and
 compares the hashes. Hash: FNV-1a 64 over the bytes the test feeds (see the test's Hasher); little-endian doubles.
+
+Besides the hashes (bit patterns: valid only where the floating point semantics of the recording machine are reproduced, i.e.
+x86_64 Linux/glibc without FMA; the test decides at compile time) the file carries a coarse value set for every other platform:
+  kGoldRows     per dense stream (same order as kGoldDense): the row count and 6 values of the last filter row, %.9g;
+  kGoldQueries  per query group: the status string (one digit per query) and the result 1 of the group (result 0 when the group
+                has a single successful result), %.9g, in kGoldQVals.
+The test compares these within a documented tolerance on every platform.
 """
 import math
 import re
@@ -59,12 +66,42 @@ w("#endif")
 w("struct GoldDense { int prof; int method; int look_deg; int cant_deg; int req; int dn; unsigned long long hash; };")
 w("static const GoldDense kGoldDense[] = {")
 n = 0
-for line in open(d + "/traj.txt"):
-    m = re.match(r"^(\S+) m(\d) L(-?\d+) C(-?\d+) (rng|time|short) n=(\d+) dn=(\d+) reason=\d+ acc=\d+ rej=\d+ densehash=([0-9a-f]+)$", line.strip())
-    if not m:
+cur = None
+rows = []  # (n, last td row) per stream
+tlines = open(d + "/traj.txt").read().split("\n")
+for line in tlines:
+    line = line.strip()
+    m = re.match(r"^(\S+) m(\d) L(-?\d+) C(-?\d+) (rng|time|short) n=(\d+) dn=(\d+) reason=\d+ acc=\d+ rej=\d+ densehash=([0-9a-f]+)$", line)
+    if m:
+        if cur is not None:
+            rows.append(cur)
+        cur = [int(m.group(6)), None]
+        w("    {%d, %s, %s, %s, %d, %s, 0x%sull}," % (PROF.index(m.group(1)), m.group(2), m.group(3), m.group(4), REQ.index(m.group(5)), m.group(7), m.group(8)))
+        n += 1
         continue
-    w("    {%d, %s, %s, %s, %d, %s, 0x%sull}," % (PROF.index(m.group(1)), m.group(2), m.group(3), m.group(4), REQ.index(m.group(5)), m.group(7), m.group(8)))
-    n += 1
+    m = re.match(r"^\S+ m\d L-?\d+ C-?\d+ (?:rng|time|short) td (.*)$", line)
+    if m and cur is not None:
+        cur[1] = m.group(1).split()
+if cur is not None:
+    rows.append(cur)
+w("};")
+assert len(rows) == n
+ROWCOLS = (0, 1, 2, 4, 7, 13)  # time, distance, velocity, height, windage, energy
+
+
+def num9(x):
+    f = fl(x) if isinstance(x, str) else x
+    if math.isnan(f):
+        return "NAN_"
+    assert not math.isinf(f), x
+    return repr(float("%.9g" % f))
+
+
+w("struct GoldRow { int n; double v[6]; };  // the filter row count and time, distance, velocity, height, windage, energy of the last row")
+w("static const GoldRow kGoldRows[] = {")
+for cnt, td in rows:
+    assert cnt > 0 and td is not None and len(td) == 16
+    w("    {%d, {%s}}," % (cnt, ", ".join(num9(td[c]) for c in ROWCOLS)))
 w("};")
 sys.stderr.write("dense hashes: %d\n" % n)
 
@@ -75,18 +112,48 @@ for p, mth, l, c in QUERY_COMBOS:
 pending = None
 
 
-def add(combo, gid, h):
+def add(combo, gid, h, rcs, pick):
     lst = combos[combo]
-    lst.append((gid, h))
+    lst.append((gid, h, rcs, pick))
 
 
-groups = {k: {"id": None, "h": None} for k in combos}
+groups = {k: {"id": None, "h": None, "rcs": "", "oks": []} for k in combos}
+
+
+def pick_of(oks):
+    # result 1 of the group (the mid-point interpolation of a get_at group), result 0 when there is one successful result
+    return oks[1] if len(oks) > 1 else (oks[0] if oks else [])
+
+
+BASE_FIELD = {"time": 0, "px": 1, "py": 2, "pz": 3, "vx": 4, "vy": 5, "vz": 6, "mach": 7}  # the field of a result a key names
+
+
+def noisy(gid, oks):
+    """True when the query is conditioned by rounding noise: the interpolation key of a successful result is a nonzero value below
+    1e-9 (e.g. the 1e-17 residue of a height or a drop angle at the muzzle line). The statuses and values of such a query depend on
+    the last bits of the stream, so the coarse set does not constrain it (the hashes still do, where they are valid)."""
+    m = re.search(r"key=(\w+)", gid)
+    if not m:
+        return False
+    k = m.group(1)
+    idx = BASE_FIELD[k] if k in BASE_FIELD else int(k)
+    for o in oks:
+        if idx < len(o) and 0 < abs(o[idx]) < 1e-9:
+            return True
+    return False
+
+
+def coarse(gid, rcs, oks):
+    if noisy(gid, oks):
+        return "*", []
+    return rcs, pick_of(oks)
 
 
 def flush(combo):
     g = groups[combo]
     if g["id"] is not None:
-        add(combo, g["id"], g["h"])
+        rcs, pick = coarse(g["id"], g["rcs"], g["oks"])
+        add(combo, g["id"], g["h"], rcs, pick)
         g["id"] = None
 
 
@@ -128,7 +195,13 @@ while i < nl:
         flush(combo)
         g["id"] = gid
         g["h"] = OFF
+        g["rcs"] = ""
+        g["oks"] = []
     g["h"] = fold(g["h"], data)
+    assert 0 <= rc <= 9, rc
+    g["rcs"] += str(rc)
+    if rc == 0:
+        g["oks"].append(vals)
 for combo in combos:
     flush(combo)
 
@@ -158,22 +231,33 @@ while i < len(hl):
         data = i32(0) + b"".join(dbl(fl(x)) for x in t[:15]) + i32(int(t[15]))
     else:
         data = i32(rc) + msg.encode("ascii") + b"\0" + dbl(fl(f0)) + dbl(fl(f1)) + dbl(fl(f2))
-    itd[combo].append((qid, fold(OFF, data)))
+    assert 0 <= rc <= 9, rc
+    oks = [[fl(x) for x in t[:15]]] if rc == 0 else []
+    crcs, cpick = coarse(qid, str(rc), oks)
+    itd[combo].append((qid, fold(OFF, data), crcs, cpick))
 for combo in combos:
     combos[combo] += itd[combo]
 
-w("struct GoldQuery { const char *id; unsigned long long hash; };")
+w("// rcs: the status of every query of the group, one digit each (\"*\": conditioned by rounding noise, not compared); voff/nv: the picked successful result (8 doubles of a BaseTrajData,")
+w("// 15 of a TrajectoryData) in kGoldQVals")
+w("struct GoldQuery { const char *id; unsigned long long hash; const char *rcs; int voff; int nv; };")
 w("struct GoldCombo { int prof; int method; int look_deg; int cant_deg; int first; int count; };")
 w("static const GoldQuery kGoldQueries[] = {")
 combo_rows = []
+qvals = []
 pos = 0
 for p, mth, l, c in QUERY_COMBOS:
     key = "%s m%d L%d C%d" % (p, mth, l, c)
     lst = combos[key]
     combo_rows.append("    {%d, %d, %d, %d, %d, %d}," % (PROF.index(p), mth, l, c, pos, len(lst)))
-    for gid, h in lst:
-        w('    {"%s", 0x%016xull},' % (gid, h))
+    for gid, h, rcs, pick in lst:
+        w('    {"%s", 0x%016xull, "%s", %d, %d},' % (gid, h, rcs, len(qvals), len(pick)))
+        qvals.extend(num9(x) for x in pick)
     pos += len(lst)
+w("};")
+w("static const double kGoldQVals[] = {")
+for k in range(0, len(qvals), 8):
+    w("    " + ", ".join(qvals[k:k + 8]) + ",")
 w("};")
 w("static const GoldCombo kGoldCombos[] = {")
 out.extend(combo_rows)

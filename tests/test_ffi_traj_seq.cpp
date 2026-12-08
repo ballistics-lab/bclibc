@@ -24,6 +24,7 @@
 // replacement in the .exe is not seen by the DLL, and the DLL's delete of a block allocated by the .exe's new would mismatch)
 // the counter would count nothing and the delete would be a cross-heap free: do not link this test against the DLL.
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1734,6 +1735,8 @@ namespace v3t
     {
         std::vector<std::string> ids;
         std::vector<unsigned long long> hs;
+        std::vector<std::string> rcs;                      // the status of every query of the group, one digit each
+        std::vector<std::vector<std::vector<double>>> oks; // the (first two) successful results of the group
         Hasher cur;
         void group(const std::string &id)
         {
@@ -1741,10 +1744,25 @@ namespace v3t
             {
                 ids.push_back(id);
                 hs.push_back(0);
+                rcs.push_back(std::string());
+                oks.push_back(std::vector<std::vector<double>>());
                 cur = Hasher();
             }
         }
         void seal() { hs.back() = cur.h; }
+        void note(i32 rc, const double *d, int nd)
+        {
+            rcs.back() += (rc >= 0 && rc <= 9) ? static_cast<char>('0' + rc) : '#';
+            if (rc == BCLIBCFFI_OK && oks.back().size() < 2)
+                oks.back().push_back(std::vector<double>(d, d + nd));
+        }
+        // the result the coarse goldens keep: result 1 of the group, result 0 when there is a single successful result
+        const std::vector<double> &pick(size_t g) const
+        {
+            static const std::vector<double> none;
+            const std::vector<std::vector<double>> &o = oks[g];
+            return o.size() > 1 ? o[1] : (o.empty() ? none : o[0]);
+        }
         // one query result (BaseTrajData out): int32 rc, then the 8 doubles or the message, a NUL and the payload
         void base(i32 rc, const Err &er, const Base &o)
         {
@@ -1755,6 +1773,7 @@ namespace v3t
                 std::memcpy(d, &o, sizeof d);
                 for (int i = 0; i < 8; ++i)
                     cur.dbl(d[i]);
+                note(rc, d, 8);
             }
             else
             {
@@ -1764,6 +1783,7 @@ namespace v3t
                 cur.dbl(er.f64_0);
                 cur.dbl(er.f64_1);
                 cur.dbl(er.f64_2);
+                note(rc, nullptr, 0);
             }
             seal();
         }
@@ -1777,6 +1797,7 @@ namespace v3t
                 for (int i = 0; i < 15; ++i)
                     cur.dbl(d[i]); // NaN-canonical (the key 11 interpolation of the golden produces NaN fields)
                 cur.i32v(o.flag);
+                note(rc, d, 15);
             }
             else
             {
@@ -1786,6 +1807,7 @@ namespace v3t
                 cur.dbl(er.f64_0);
                 cur.dbl(er.f64_1);
                 cur.dbl(er.f64_2);
+                note(rc, nullptr, 0);
             }
             seal();
         }
@@ -2011,16 +2033,74 @@ namespace v3t
                 }
     }
 
+    // ---- what the goldens can say on which machine ---------------------------------------------------------------
+    // The goldens are hashes of bit patterns recorded on x86_64 Linux/glibc (gcc, SSE2 arithmetic without FMA, the library built with
+    // -ffp-contract=off). A whole integration is not bit-portable: a libm that rounds exp/pow/sin differently (macOS, MSVC/UCRT,
+    // musl), fused multiply-add (arm64 compilers contract by default, x86_64 with -mfma / -march=native) or another evaluation order
+    // moves the last bits, and the adaptive integrators amplify that into different step sequences. So:
+    //   - the bit-exact hash comparison is asserted only where the recording class is reproduced (kBitExactClass: x86_64, not MSVC,
+    //     glibc, no FMA target feature); BCLIBC_GOLDEN_BITEXACT=1 / 0 in the environment forces it on / off (e.g. aarch64 Linux CI);
+    //   - on every platform the coarse value set of the same goldens is compared within a tolerance (below): the structure (row and
+    //     step counts, query ids and statuses, in order) exactly, the values within kGoldRel / kGoldAbs.
+    // The hash mismatches of a platform outside the class are only counted and printed (information for the CI log).
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_MSC_VER) && defined(__GLIBC__) && !defined(__FP_FAST_FMA)
+    constexpr bool kBitExactClass = true;
+#else
+    constexpr bool kBitExactClass = false;
+#endif
+    static bool golden_bit_exact()
+    {
+#if defined(_MSC_VER)
+        return kBitExactClass;
+#else
+        const char *e = std::getenv("BCLIBC_GOLDEN_BITEXACT");
+        if (e && e[0] == '1')
+            return true;
+        if (e && e[0] == '0')
+            return false;
+        return kBitExactClass;
+#endif
+    }
+    // The tolerance: |a - b| <= kGoldAbs + kGoldRel * max(|a|, |b|); two NaN are equal. The goldens keep 9 significant digits.
+    // Chosen from the spread of the same goldens under -mfma -ffp-contract=fast on x86_64 (1762 of 1782 streams and 1674 of 2064
+    // query groups then differ in the bits, none by more than 1e-7), with a margin of three orders of magnitude for a different
+    // libm or step-count flips of the adaptive methods, and far below what a change of the model or of a formula does.
+    constexpr double kGoldRel = 1e-4;
+    constexpr double kGoldAbs = 1e-6;
+    static bool gold_close(double a, double b)
+    {
+        if (a != a || b != b)
+            return (a != a) && (b != b);
+        const double m = std::fabs(a) > std::fabs(b) ? std::fabs(a) : std::fabs(b);
+        return std::fabs(a - b) <= kGoldAbs + kGoldRel * m;
+    }
+    // compare n doubles; on the first difference: the index and both values
+    static bool gold_close_vec(const double *a, const double *g, int n, int *where)
+    {
+        for (int i = 0; i < n; ++i)
+            if (!gold_close(a[i], g[i]))
+            {
+                *where = i;
+                return false;
+            }
+        return true;
+    }
+
     static void suite_golden()
     {
-        // 1. the dense stream of every request (594 shots x 3 requests): the FNV-1a of the stream bytes and the step count
+        // 1. the dense stream of every request (594 shots x 3 requests): the FNV-1a of the stream bytes and the step count (bit
+        //    exact, only where the platform class matches) and the coarse values of the same request (every platform)
+        const bool exact = golden_bit_exact();
+        std::printf("    golden: platform class %s, bit-exact hash check %s\n", kBitExactClass ? "x86_64 glibc, no FMA" : "other", exact ? "ON" : "off (coarse tolerance check only)");
+        static_assert(sizeof kGoldDense / sizeof kGoldDense[0] == sizeof kGoldRows / sizeof kGoldRows[0], "one coarse row per dense stream");
         const size_t n_dense = sizeof kGoldDense / sizeof kGoldDense[0];
-        size_t bad = 0;
+        size_t bad = 0, cbad = 0, hash_diff = 0;
         int last_prof = -1, last_method = -1;
         std::unique_ptr<Pair> pair;
         for (size_t gi = 0; gi < n_dense; ++gi)
         {
             const GoldDense &g = kGoldDense[gi];
+            const GoldRow &gr = kGoldRows[gi];
             if (g.prof != last_prof || g.method != last_method)
             {
                 pair.reset(new Pair(gold_shot(g.prof, 0.0, 0.0), kAllMethods[g.method], false));
@@ -2042,16 +2122,40 @@ namespace v3t
             const bool same = ok && n == g.dn && h == g.hash;
             if (!same)
             {
-                ++bad;
-                if (bad <= 12)
-                    std::fprintf(stderr, "GOLDEN dense stream differs: %s m%d L%d C%d %s: ok %d dn %d (golden %d) hash %016llx (golden %016llx)\n", kProfName[g.prof], g.method, g.look_deg, g.cant_deg, kReqName[g.req], (int)ok, (int)n, g.dn, h, g.hash);
+                ++hash_diff;
+                if (exact)
+                {
+                    ++bad;
+                    if (bad <= 12)
+                        std::fprintf(stderr, "GOLDEN dense stream differs: %s m%d L%d C%d %s: ok %d dn %d (golden %d) hash %016llx (golden %016llx)\n", kProfName[g.prof], g.method, g.look_deg, g.cant_deg, kReqName[g.req], (int)ok, (int)n, g.dn, h, g.hash);
+                }
             }
+            // coarse: the step count (exact for the fixed-step methods 0..2, +-2 for the adaptive ones), the row count, the last row
+            const int dn_slack = g.method >= 3 ? 2 : 0;
+            bool cok = ok && n >= g.dn - dn_slack && n <= g.dn + dn_slack && count == gr.n;
+            int where = -1;
+            if (cok)
+            {
+                double row[15];
+                std::memcpy(row, &recs[count - 1], sizeof row);
+                static const int cols[6] = {0, 1, 2, 4, 7, 13};
+                double mine[6];
+                for (int k = 0; k < 6; ++k)
+                    mine[k] = row[cols[k]];
+                cok = gold_close_vec(mine, gr.v, 6, &where);
+                if (!cok && ++cbad <= 12)
+                    std::fprintf(stderr, "GOLDEN coarse row differs: %s m%d L%d C%d %s: last row value %d (time distance velocity height windage energy) %.17g, golden %.9g\n", kProfName[g.prof], g.method, g.look_deg, g.cant_deg, kReqName[g.req], where, mine[where], gr.v[where]);
+                continue; // (the structure matched: a difference in the values was reported above)
+            }
+            if (++cbad <= 12)
+                std::fprintf(stderr, "GOLDEN coarse structure differs: %s m%d L%d C%d %s: ok %d dn %d (golden %d) rows %d (golden %d)\n", kProfName[g.prof], g.method, g.look_deg, g.cant_deg, kReqName[g.req], (int)ok, (int)n, g.dn, (int)count, gr.n);
         }
-        V3_CHECK_CTX(bad == 0, "%zu of %zu dense streams differ from the 57bc92f goldens", bad, n_dense);
-        std::printf("    golden dense streams: %zu compared, %zu differ\n", n_dense, bad);
+        V3_CHECK_CTX(cbad == 0, "%zu of %zu dense streams differ from the 57bc92f goldens beyond the tolerance (rel %g, abs %g)", cbad, n_dense, kGoldRel, kGoldAbs);
+        V3_CHECK_CTX(bad == 0, "%zu of %zu dense streams differ bit for bit from the 57bc92f goldens", bad, n_dense);
+        std::printf("    golden dense streams: %zu compared, %zu differ beyond the tolerance, %zu differ in the bits%s\n", n_dense, cbad, hash_diff, exact ? "" : " (informational here)");
 
         // 2. the answers of the dense queries on 12 streams
-        size_t qbad = 0, qn = 0;
+        size_t qbad = 0, qn = 0, qhash = 0, qcoarse = 0;
         const size_t n_combo = sizeof kGoldCombos / sizeof kGoldCombos[0];
         for (size_t ci = 0; ci < n_combo; ++ci)
         {
@@ -2070,21 +2174,45 @@ namespace v3t
             const std::string tag = fmt("%s m%d L%d C%d", kProfName[gc.prof], gc.method, gc.look_deg, gc.cant_deg);
             V3_CHECK_CTX(static_cast<int>(col.ids.size()) == gc.count, "%s: %zu query groups, the golden has %d", tag.c_str(), col.ids.size(), gc.count);
             const size_t m = col.ids.size() < static_cast<size_t>(gc.count) ? col.ids.size() : static_cast<size_t>(gc.count);
-            size_t here = 0;
+            size_t here = 0, here_hash = 0;
             for (size_t i = 0; i < m; ++i)
             {
                 const GoldQuery &g = kGoldQueries[gc.first + static_cast<int>(i)];
                 ++qn;
-                if (col.ids[i] != g.id || col.hs[i] != g.hash)
+                const bool hash_same = col.ids[i] == g.id && col.hs[i] == g.hash;
+                if (!hash_same)
                 {
-                    ++qbad;
+                    ++qhash;
+                    if (exact)
+                    {
+                        ++qbad;
+                        if (++here_hash <= 6)
+                            std::fprintf(stderr, "GOLDEN query differs: %s [%s] (golden id [%s]) hash %016llx (golden %016llx)\n", tag.c_str(), col.ids[i].c_str(), g.id, col.hs[i], g.hash);
+                    }
+                }
+                // coarse: the id and the statuses of the group exactly, the picked successful result within the tolerance
+                const std::vector<double> &pk = col.pick(i);
+                const bool noise = g.rcs[0] == '*'; // conditioned by rounding noise (a key value of 1e-17): only the id is compared
+                bool cok = col.ids[i] == g.id && (noise || (col.rcs[i] == g.rcs && static_cast<int>(pk.size()) == g.nv));
+                int where = -1;
+                if (cok && !noise && g.nv > 0)
+                    cok = gold_close_vec(pk.data(), kGoldQVals + g.voff, g.nv, &where);
+                if (!cok)
+                {
+                    ++qcoarse;
                     if (++here <= 6)
-                        std::fprintf(stderr, "GOLDEN query differs: %s [%s] (golden id [%s]) hash %016llx (golden %016llx)\n", tag.c_str(), col.ids[i].c_str(), g.id, col.hs[i], g.hash);
+                    {
+                        if (where >= 0)
+                            std::fprintf(stderr, "GOLDEN coarse query differs: %s [%s] value %d: %.17g, golden %.9g\n", tag.c_str(), col.ids[i].c_str(), where, pk[static_cast<size_t>(where)], kGoldQVals[g.voff + where]);
+                        else
+                            std::fprintf(stderr, "GOLDEN coarse query structure differs: %s [%s] (golden id [%s]) statuses %s (golden %s) picked values %zu (golden %d)\n", tag.c_str(), col.ids[i].c_str(), g.id, col.rcs[i].c_str(), g.rcs, pk.size(), g.nv);
+                    }
                 }
             }
         }
-        V3_CHECK_CTX(qbad == 0, "%zu of %zu dense query groups differ from the 57bc92f goldens", qbad, qn);
-        std::printf("    golden query groups: %zu compared, %zu differ\n", qn, qbad);
+        V3_CHECK_CTX(qcoarse == 0, "%zu of %zu dense query groups differ from the 57bc92f goldens beyond the tolerance (rel %g, abs %g)", qcoarse, qn, kGoldRel, kGoldAbs);
+        V3_CHECK_CTX(qbad == 0, "%zu of %zu dense query groups differ bit for bit from the 57bc92f goldens", qbad, qn);
+        std::printf("    golden query groups: %zu compared, %zu differ beyond the tolerance, %zu differ in the bits%s\n", qn, qcoarse, qhash, exact ? "" : " (informational here)");
     }
 
     // ------------------------------------------------------------------------------------------------------------

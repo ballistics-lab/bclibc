@@ -127,7 +127,9 @@ set_tests_properties(bclibc_test_ffi_errors PROPERTIES TIMEOUT 900)
 #   test_ffi_traj_seq.cpp  argument cases | dense | golden | all. cases: status codes, payloads, start_from_time, Hermite cases, no
 #                          dense copy (an operator new counter), NULL / err == NULL. dense: engine_integrate into a TrajSeq against
 #                          integrate_filtered(..., &dense) for 6 methods, append, partial stream after a failure. golden: the
-#                          57bc92f dense.txt as hashes (ffi_p4_golden.inc, made by golden/make_ffi_p4_golden.py).
+#                          57bc92f dense.txt as hashes (ffi_p4_golden.inc, made by golden/make_ffi_p4_golden.py): bit for bit
+#                          where the recording platform class is reproduced (x86_64 glibc, no FMA; BCLIBC_GOLDEN_BITEXACT=1/0
+#                          forces it), and on every platform the coarse values of the same goldens within a tolerance.
 #   test_ffi_helpers.cpp   get_correction, calculate_energy, calculate_ogw, hermite, interpolate_2pt/3pt, base_traj_interpolate,
 #                          interpolate_trajectory_data against the core (bit for bit) and the goldens.
 # Explicit TIMEOUTs: Debug + ASan runs the integrations several times slower.
