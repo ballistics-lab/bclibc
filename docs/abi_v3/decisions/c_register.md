@@ -57,3 +57,6 @@ ABI v3 decisions 2026-12-03 (see docs_todo.md block of the same name and plan_v3
 - Phase 4 starts without waiting for the phase 3 CI result.
 - ctypes base for step P3: `feat/ctypes-package@cbf4c80` (plan 2.2 and decision C7 are written for it); the `claude/cabi-cython-prototype` copy is not the base.
 - Phase 7 (py exts on v3) stacks on `test/interpolation-spec` (the spec branch of PR #390), not on origin/master.
+- C13b (Coriolis once per step in the embedded RK45 methods and tiny adaptive): a known, long-discussed difference; not changed. Allowlist row for the phase 7 parity gate, no re-recording of the FIX goldens.
+- SOVERSION becomes `.so.3` when v2 is removed (phase 5), to match the ABI major.
+- Until the maintainer tags `v3.0.0`, wrappers skip the version-prefix check when `get_version` is not numeric. Decided by the user, 2026-12-08.
