@@ -818,14 +818,17 @@ extern "C"
 
     BCLIBC_API int32_t BCLIBCFFI_traj_seq_append(BCLIBCFFI_TrajSeq *seq, const BCLIBCFFI_BaseTrajData *p, BCLIBCFFI_Error *err);
 
-    /** 0 for NULL. */
+    /**
+     * 0 for NULL. The core keeps the length as a `ssize_t` and it is returned as an `int32_t` (an ABI count is 32 bits, plan
+     * amendment A25): a sequence of more than 2^31 - 1 steps (about 137 GB) is not supported and its count is not defined.
+     */
     BCLIBC_API int32_t BCLIBCFFI_traj_seq_length(const BCLIBCFFI_TrajSeq *seq);
 
     /**
      * A borrowed view of the contiguous buffer (zero copy), invalidated by `append`, by an `integrate` into this
      * sequence, and by destroy. `*out_count` receives the number of steps (`out_count` may be NULL). The pointer of an
      * empty sequence (count 0) is unspecified: it may be NULL, and a caller does not read through it. NULL for a NULL
-     * `seq`.
+     * `seq`. `*out_count` is the same 32-bit count as `traj_seq_length` (more than 2^31 - 1 steps is unsupported, A25).
      */
     BCLIBC_API const BCLIBCFFI_BaseTrajData *BCLIBCFFI_traj_seq_data(const BCLIBCFFI_TrajSeq *seq, int32_t *out_count);
 

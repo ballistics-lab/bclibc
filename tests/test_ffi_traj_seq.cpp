@@ -14,9 +14,20 @@
 //
 // Portability: C++17, no POSIX header. No template of the standard library is instantiated over a type whose name exists in
 // both the v2 and the v3 header (BCLIBCFFI_BaseTrajData, ...): the step buffers here are plain arrays. The global operator new
-// is replaced (an allocation counter) to pin that the span forms copy nothing.
+// is replaced (an allocation counter) to pin that the span forms copy nothing; on Linux the peak resident set of a 1.5 million
+// step sequence is checked as well (a malloc that does not go through operator new, an mmap, a std::vector copy are all seen
+// there).
+//
+// WARNING (replacing the global operator new / delete): this is valid only because the ABI layer (src/ffi/*) is compiled
+// into THIS executable (the test links the static library, so the library's `new` binds to the replacement and the counter
+// sees the library's allocations). Relinked against the shared library on Windows (a DLL has its own operator new / the
+// replacement in the .exe is not seen by the DLL, and the DLL's delete of a block allocated by the .exe's new would mismatch)
+// the counter would count nothing and the delete would be a cross-heap free: do not link this test against the DLL.
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <new>
 
 #include "ffi_v3_harness.hpp"
@@ -1188,6 +1199,369 @@ namespace v3t
         }
     }
 
+    // ------------------------------------------------------------------------------------------------------------
+    // Gaps named by the independent review of phase 4. Each pins a behaviour the header or the core documents that the
+    // handle / span / member comparisons alone cannot see (they all run the same core code, so a changed constant moves all
+    // three forms together): the expected value is stated here, not read back from the core.
+    // ------------------------------------------------------------------------------------------------------------
+
+    // The exact-match tolerance is 1e-9 (absolute): a value 5e-10 from a step key IS that step (bit-equal), a value 2e-9
+    // or 5e-9 from it is NOT: it is interpolated, so the answer is not the step. Tested at the start step (start_from_time > 0)
+    // and at the target step (start_from_time == 0).
+    static void case_exact_epsilon()
+    {
+        SeqH q;
+        fill_liclose_to(q, 8); // t 0..7, px 10 t
+        const Steps sp = q.copy();
+        const CoreSeq core(sp.p, sp.n);
+        const i32 X = BCLIBCFFI_INTERP_KEY_POS_X;
+        for (double sft : {2.5, 3.0}) // the first step with t >= sft is t = 3 (px 30)
+            for (double d : {2.0e-9, 5.0e-9, -2.0e-9, -5.0e-9, 1.0e-8, -1.0e-8})
+            {
+                const double v = 30.0 + d;
+                const Three t{h_get_at(q.s, X, v, sft), s_get_at(sp.p, sp.n, X, v, sft), c_get_at(core.s, X, v, sft)};
+                check3(t, fmt("px 30%+g sft %g", d, sft));
+                V3_CHECK_CTX(t.h.rc == BCLIBCFFI_OK, "px 30%+g sft %g: rc %d", d, sft, (int)t.h.rc);
+                if (t.h.rc != BCLIBCFFI_OK)
+                    continue;
+                // interpolated, not the step: t = 3 + d / 10, px = v (a linear flight: the interpolation is exact to rounding)
+                V3_CHECK_CTX(!same_bits(dv(t.h, 0), 3.0) && !same_bits(dv(t.h, 1), 30.0), "px 30%+g sft %g answered with the step t = 3 (tolerance wider than 1e-9)", d, sft);
+                V3_CHECK_CTX(std::fabs(dv(t.h, 1) - v) < 1e-12 && std::fabs(dv(t.h, 0) - (3.0 + d / 10.0)) < 1e-12, "px 30%+g sft %g: time %.17g px %.17g", d, sft, dv(t.h, 0), dv(t.h, 1));
+            }
+        // inside the tolerance: the step itself, bit for bit (a within 1e-9 value at the start step and at the target step)
+        for (double d : {0.0, 5.0e-10, -5.0e-10, 9.0e-10, -9.0e-10})
+        {
+            const double v = 30.0 + d;
+            const Out a = h_get_at(q.s, X, v, 2.5);
+            V3_CHECK_CTX(a.rc == BCLIBCFFI_OK && same_bits(dv(a, 0), 3.0) && same_bits(dv(a, 1), 30.0), "px 30%+g sft 2.5: not the step t = 3 (time %.17g)", d, dv(a, 0));
+            compare(a, c_get_at(core.s, X, v, 2.5), fmt("px 30%+g sft 2.5", d));
+        }
+        // (the target step, sft == 0: a value below a key is bracketed by the step before it, so the key is the target)
+        for (double d : {-5.0e-10, 0.0, -9.0e-10})
+        {
+            const Out a = h_get_at(q.s, X, 30.0 + d, 0.0);
+            V3_CHECK_CTX(a.rc == BCLIBCFFI_OK && same_bits(dv(a, 0), 3.0) && same_bits(dv(a, 1), 30.0), "px 30%+g sft 0: time %.17g", d, dv(a, 0));
+        }
+        for (double d : {-2.0e-9, -5.0e-9})
+        {
+            const Out a = h_get_at(q.s, X, 30.0 + d, 0.0);
+            V3_CHECK_CTX(a.rc == BCLIBCFFI_OK && !same_bits(dv(a, 0), 3.0), "px 30%+g sft 0 answered with the step", d);
+        }
+    }
+
+    // a successful Out whose result is exactly this step (bit for bit)
+    static bool is_step(const Out &o, const Base &b)
+    {
+        Out w;
+        push_base(w.d, b);
+        if (o.rc != BCLIBCFFI_OK || o.d.size() != w.d.size())
+            return false;
+        for (size_t i = 0; i < w.d.size(); ++i)
+            if (!same_bits(o.d[i], w.d[i]))
+                return false;
+        return true;
+    }
+
+    // M34: the exact match at the START step (the first step with t >= start_from_time) is tested BEFORE the search, and its
+    // answer is the step itself, bit for bit, even where the search would have found the same place by interpolation. With
+    // 8 steps and a value 5e-10 above the key of step 3 the search target is step 4 (the first key >= value), whose own
+    // key is far away: only the start-step test returns step 3.
+    static void case_start_step_exact()
+    {
+        SeqH q;
+        fill_liclose_to(q, 8);
+        const Steps sp = q.copy();
+        const CoreSeq core(sp.p, sp.n);
+        for (i32 k : {2, 3, 4})
+        {
+            const double v = 10.0 * k + 5.0e-10;
+            const double sft = k - 0.5;
+            const Out a = h_get_at(q.s, BCLIBCFFI_INTERP_KEY_POS_X, v, sft);
+            V3_CHECK(a.rc == BCLIBCFFI_OK);
+            const Out sa = s_get_at(sp.p, sp.n, BCLIBCFFI_INTERP_KEY_POS_X, v, sft);
+            V3_CHECK_CTX(is_step(a, sp.p[k]), "step %d: the start-step exact match is not bit-equal to the step (time %.17g)", (int)k, dv(a, 0));
+            V3_CHECK_CTX(is_step(sa, sp.p[k]), "step %d (span): not bit-equal to the step", (int)k);
+            compare(a, c_get_at(core.s, BCLIBCFFI_INTERP_KEY_POS_X, v, sft), fmt("step %d (core)", (int)k));
+        }
+        // a flight with a curved path, the same pin by Mach (a different key)
+        SeqH c;
+        fill_cubic(c, 40, 0.05);
+        const Steps cs = c.copy();
+        for (i32 k : {10, 20})
+        {
+            const double v = cs.p[k].mach - 5.0e-10; // decreasing key: below the step's key is "after" it
+            const double sft = cs.p[k].time - 0.001; // first step with t >= sft is step k
+            const Out a = h_get_at(c.s, BCLIBCFFI_INTERP_KEY_MACH, v, sft);
+            V3_CHECK_CTX(is_step(a, cs.p[k]), "cubic step %d mach: the start-step exact match is not bit-equal to the step", (int)k);
+        }
+    }
+
+    // M17: the target index for a value at (or within the tolerance beyond) the last key is n-2 for an increasing key and a
+    // decreasing one: the answer is the Hermite / 3-point interpolant of the last bracket, not the last step, so a value
+    // 5e-10 beyond the last key is NOT the last step (n-1 as the clamp would answer with that step, bit for bit).
+    static void case_target_upper_clamp()
+    {
+        SeqH q;
+        fill_liclose_to(q, 5); // px 0..40 increasing, mach 0.6..0.64 increasing
+        const Steps sp = q.copy();
+        const CoreSeq core(sp.p, sp.n);
+        {
+            const double v = 40.0 + 5.0e-10; // within the 1e-9 range tolerance, beyond the last key
+            const Three t{h_get_at(q.s, BCLIBCFFI_INTERP_KEY_POS_X, v, 2.5), s_get_at(sp.p, sp.n, BCLIBCFFI_INTERP_KEY_POS_X, v, 2.5), c_get_at(core.s, BCLIBCFFI_INTERP_KEY_POS_X, v, 2.5)};
+            check3(t, "px beyond the last key (increasing)");
+            V3_CHECK_CTX(t.h.rc == BCLIBCFFI_OK && std::fabs(dv(t.h, 1) - v) < 1e-11 && dv(t.h, 0) > 4.0 && std::fabs(dv(t.h, 0) - (4.0 + 5.0e-11)) < 1e-11,
+                         "px 40+5e-10 sft 2.5: rc %d time %.17g px %.17g (the last step is t = 4, px = 40)", (int)t.h.rc, dv(t.h, 0), dv(t.h, 1));
+        }
+        {
+            // the same at the last key itself: the bracket [3, 4] ends at the value; the answer is the last step's values
+            const Out a = h_get_at(q.s, BCLIBCFFI_INTERP_KEY_POS_X, 40.0, 2.5);
+            V3_CHECK_CTX(a.rc == BCLIBCFFI_OK && std::fabs(dv(a, 0) - 4.0) < 1e-12 && std::fabs(dv(a, 1) - 40.0) < 1e-12, "px 40 sft 2.5: rc %d", (int)a.rc);
+        }
+        SeqH c;
+        fill_cubic(c, 7, 0.1); // mach 1116 - 20 t: decreasing
+        const Steps cs = c.copy();
+        const CoreSeq cc(cs.p, cs.n);
+        {
+            const double last = cs.p[6].mach;
+            const double v = last - 5.0e-10; // beyond the last key of a decreasing key
+            const Three t{h_get_at(c.s, BCLIBCFFI_INTERP_KEY_MACH, v, 0.25), s_get_at(cs.p, cs.n, BCLIBCFFI_INTERP_KEY_MACH, v, 0.25), c_get_at(cc.s, BCLIBCFFI_INTERP_KEY_MACH, v, 0.25)};
+            check3(t, "mach beyond the last key (decreasing)");
+            V3_CHECK_CTX(t.h.rc == BCLIBCFFI_OK && !same_bits(dv(t.h, 0), cs.p[6].time) && std::fabs(dv(t.h, 7) - v) < 1e-9,
+                         "mach last-5e-10 sft 0.25: rc %d time %.17g (the last step is t = %.17g)", (int)t.h.rc, dv(t.h, 0), cs.p[6].time);
+        }
+    }
+
+    // M19: the slant-height form rejects only ox0 == ox1 or ox1 == ox2 (the two slant values it divides by), NOT ox0 == ox2: a
+    // flight that rises and falls back to the same slant height around the middle step (an apex) is a valid query.
+    static void case_slant_equal_ends()
+    {
+        // look angle 0: the slant height is py. py 0, 1, 0 around the middle step (the apex); velocities consistent
+        SeqH q;
+        q.append(mk(0.0, 0.0, 0.0, 0.0, 100.0, 2.0, 0.0, 1100.0));
+        q.append(mk(1.0, 100.0, 1.0, 0.0, 100.0, 0.0, 0.0, 1100.0));
+        q.append(mk(2.0, 200.0, 0.0, 0.0, 100.0, -2.0, 0.0, 1100.0));
+        const Steps sp = q.copy();
+        const CoreSeq core(sp.p, sp.n);
+        for (double v : {0.5, 0.25, 0.75})
+        {
+            const Three t{h_slant(q.s, 0.0, v), s_slant(sp.p, sp.n, 0.0, v), c_slant(core.s, 0.0, v)};
+            check3(t, fmt("slant, ox0 == ox2, v %g", v));
+            V3_CHECK_CTX(t.h.rc == BCLIBCFFI_OK, "slant height %g with equal outer slant values: rc %d \"%s\" (only ox0 == ox1 or ox1 == ox2 is degenerate)", v, (int)t.h.rc, t.h.msg.c_str());
+            if (t.h.rc == BCLIBCFFI_OK)
+                V3_CHECK_CTX(std::fabs(dv(t.h, 2) - v) < 1e-9, "slant %g: py %.17g", v, dv(t.h, 2));
+        }
+        // the neighbours that ARE degenerate stay DOMAIN (ox0 == ox1, ox1 == ox2), with the slant values as the payload
+        SeqH d1;
+        d1.append(mk(0.0, 0.0, 1.0, 0.0, 100.0, 0.0, 0.0, 1100.0));
+        d1.append(mk(1.0, 100.0, 1.0, 0.0, 100.0, 0.0, 0.0, 1100.0));
+        d1.append(mk(2.0, 200.0, 3.0, 0.0, 100.0, 2.0, 0.0, 1100.0));
+        const Out a = h_slant(d1.s, 0.0, 2.0);
+        V3_CHECK_CTX(a.rc == BCLIBCFFI_ERR_DOMAIN && a.ef[0] == 1.0 && a.ef[1] == 1.0, "ox0 == ox1: rc %d", (int)a.rc);
+    }
+
+    // M23: a NaN `value` is not "outside the range" (the core's comparisons are false for NaN, so the range check passes and the
+    // search runs): the handle, the span and the core answer alike, and never with the OUT_OF_BOUNDS of the range check.
+    // An infinite value IS outside the range.
+    static void case_nan_value()
+    {
+        SeqH q;
+        fill_liclose_to(q, 8);
+        const Steps sp = q.copy();
+        const CoreSeq core(sp.p, sp.n);
+        for (i32 key : {BCLIBCFFI_INTERP_KEY_POS_X, BCLIBCFFI_INTERP_KEY_TIME, BCLIBCFFI_INTERP_KEY_MACH})
+            for (double sft : {0.0, 2.5})
+            {
+                const Three t{h_get_at(q.s, key, nan_(), sft), s_get_at(sp.p, sp.n, key, nan_(), sft), c_get_at(core.s, key, nan_(), sft)};
+                check3(t, fmt("NaN %s sft %g", kKeyName[key], sft));
+                V3_CHECK_CTX(t.h.rc != BCLIBCFFI_ERR_OUT_OF_BOUNDS, "a NaN value is rejected as out of range (key %s, sft %g): the core lets it through", kKeyName[key], sft);
+                const Three u{h_get_at(q.s, key, inf_(), sft), s_get_at(sp.p, sp.n, key, inf_(), sft), c_get_at(core.s, key, inf_(), sft)};
+                check3(u, fmt("+inf %s sft %g", kKeyName[key], sft));
+                V3_CHECK_CTX(u.h.rc == BCLIBCFFI_ERR_OUT_OF_BOUNDS, "+inf %s: rc %d", kKeyName[key], (int)u.h.rc);
+            }
+    }
+
+    // M26: the NULL-argument check comes before the key check on every function that has both: a NULL steps / seq / out
+    // together with an unknown key is the NULL argument.
+    static void case_null_before_key()
+    {
+        SeqH q;
+        fill_liclose_to(q, 5);
+        const Steps sp = q.copy();
+        const std::string expect_get_at = "BCLIBCFFI_traj_get_at: NULL argument";
+        const std::string expect_interp = "BCLIBCFFI_traj_interpolate_at: NULL argument";
+        Base out;
+        Err er;
+        const i32 bad_keys[] = {99, -1, 8, 2147483647};
+        for (i32 key : bad_keys)
+        {
+            er = junk_err();
+            V3_CHECK_CTX(BCLIBCFFI_traj_get_at(nullptr, 5, key, 1.0, 0.0, &out, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT && std::string(er.message) == expect_get_at, "traj_get_at(NULL steps, key %d): \"%s\"", (int)key, er.message);
+            er = junk_err();
+            V3_CHECK_CTX(BCLIBCFFI_traj_get_at(sp.p, 5, key, 1.0, 0.0, nullptr, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT && std::string(er.message) == expect_get_at, "traj_get_at(NULL out, key %d): \"%s\"", (int)key, er.message);
+            er = junk_err();
+            V3_CHECK_CTX(BCLIBCFFI_traj_get_at(sp.p, -1, key, 1.0, 0.0, &out, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT && std::string(er.message) == expect_get_at, "traj_get_at(count -1, key %d): \"%s\"", (int)key, er.message);
+            er = junk_err();
+            V3_CHECK_CTX(BCLIBCFFI_traj_interpolate_at(nullptr, 5, 1, key, 1.0, &out, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT && std::string(er.message) == expect_interp, "traj_interpolate_at(NULL steps, key %d): \"%s\"", (int)key, er.message);
+            er = junk_err();
+            V3_CHECK_CTX(BCLIBCFFI_traj_interpolate_at(sp.p, 5, 1, key, 1.0, nullptr, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT && std::string(er.message) == expect_interp, "traj_interpolate_at(NULL out, key %d): \"%s\"", (int)key, er.message);
+            er = junk_err();
+            V3_CHECK_CTX(BCLIBCFFI_traj_interpolate_at(sp.p, -2, 1, key, 1.0, &out, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT && std::string(er.message) == expect_interp, "traj_interpolate_at(count -2, key %d): \"%s\"", (int)key, er.message);
+            er = junk_err();
+            V3_CHECK_CTX(BCLIBCFFI_traj_seq_get_at(nullptr, key, 1.0, 0.0, &out, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT && std::string(er.message) == "BCLIBCFFI_traj_seq_get_at: NULL argument", "traj_seq_get_at(NULL seq, key %d): \"%s\"", (int)key, er.message);
+            er = junk_err();
+            V3_CHECK_CTX(BCLIBCFFI_traj_seq_get_at(q.s, key, 1.0, 0.0, nullptr, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT && std::string(er.message) == "BCLIBCFFI_traj_seq_get_at: NULL argument", "traj_seq_get_at(NULL out, key %d): \"%s\"", (int)key, er.message);
+            er = junk_err();
+            V3_CHECK_CTX(BCLIBCFFI_traj_seq_interpolate_at(nullptr, 1, key, 1.0, &out, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT && std::string(er.message) == "BCLIBCFFI_traj_seq_interpolate_at: NULL argument", "traj_seq_interpolate_at(NULL seq, key %d): \"%s\"", (int)key, er.message);
+            er = junk_err();
+            V3_CHECK_CTX(BCLIBCFFI_traj_seq_interpolate_at(q.s, 1, key, 1.0, nullptr, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT && std::string(er.message) == "BCLIBCFFI_traj_seq_interpolate_at: NULL argument", "traj_seq_interpolate_at(NULL out, key %d): \"%s\"", (int)key, er.message);
+        }
+        // and the unknown key, with everything else valid, is the key's own message
+        er = junk_err();
+        V3_CHECK(BCLIBCFFI_traj_get_at(sp.p, 5, 99, 1.0, 0.0, &out, &er) == BCLIBCFFI_ERR_INVALID_ARGUMENT && std::string(er.message) == "BCLIBCFFI_traj_get_at: unknown key");
+    }
+
+    // The documented invalidation of `traj_seq_data` (header: by `append`): once enough appends have forced a reallocation the
+    // pointer read AGAIN is a different one, it addresses the whole sequence (count and contents bit-equal to what was
+    // appended), and an earlier copy of the contents is still equal to its prefix. The old pointer is only compared as an
+    // address and is never read through (it may be freed).
+    static void case_data_pointer_realloc()
+    {
+        SeqH q;
+        const int N = 5000; // (no std::vector over the ABI step type: a plain array, see Steps)
+        Base *want = new Base[static_cast<size_t>(N)];
+        i32 cnt = -1;
+        std::uintptr_t prev = 0;
+        int changes = 0;
+        Base early[100];
+        for (int i = 0; i < N; ++i)
+        {
+            const Base b = Cubic::at(0.0001 * i);
+            q.append(b);
+            want[i] = b;
+            const Base *p = BCLIBCFFI_traj_seq_data(q.s, &cnt);
+            V3_CHECK_CTX(cnt == i + 1 && p != nullptr, "after %d appends: count %d", i + 1, (int)cnt);
+            const std::uintptr_t a = reinterpret_cast<std::uintptr_t>(p);
+            if (i > 0 && a != prev)
+                ++changes;
+            prev = a;
+            if (i == 99)
+                std::memcpy(early, p, sizeof early);
+            // the fresh pointer reads correctly at the moment it is obtained (checked at the growth points and the end)
+            if ((i & (i + 1)) == 0 || i == N - 1)
+                V3_CHECK_CTX(std::memcmp(p, want, sizeof(Base) * static_cast<size_t>(i + 1)) == 0, "after %d appends: the data differs from what was appended", i + 1);
+        }
+        V3_CHECK_CTX(changes >= 5, "the data pointer changed only %d times over %d appends: no reallocation observed", changes, N);
+        // the final view: count, every step bit-equal, and the copy taken at 100 steps is the prefix
+        const Base *p = BCLIBCFFI_traj_seq_data(q.s, &cnt);
+        V3_CHECK(cnt == N && q.length() == N && p != nullptr);
+        if (cnt == N && p != nullptr)
+        {
+            bool all = true;
+            for (int i = 0; i < N; ++i)
+                all = all && same_step(p[i], want[i]);
+            V3_CHECK_CTX(all, "the final view differs from what was appended");
+            V3_CHECK(std::memcmp(early, p, sizeof early) == 0);
+            for (int i : {0, 99, 100, 2500, N - 1})
+            {
+                const Out g = h_get(q.s, i);
+                V3_CHECK_CTX(g.rc == BCLIBCFFI_OK && same_bits(dv(g, 0), want[i].time), "traj_seq_get(%d)", i);
+            }
+        }
+        delete[] want;
+    }
+
+#if defined(__linux__)
+    // The peak resident set (VmHWM, kB) of this process, or -1; and a reset of it (clear_refs "5"), true if it worked.
+    static long peak_rss_kb()
+    {
+        std::FILE *f = std::fopen("/proc/self/status", "r");
+        if (f == nullptr)
+            return -1;
+        char line[256];
+        long kb = -1;
+        while (std::fgets(line, sizeof line, f) != nullptr)
+            if (std::strncmp(line, "VmHWM:", 6) == 0)
+            {
+                kb = std::strtol(line + 6, nullptr, 10);
+                break;
+            }
+        std::fclose(f);
+        return kb;
+    }
+    static bool reset_peak_rss()
+    {
+        std::FILE *f = std::fopen("/proc/self/clear_refs", "w");
+        if (f == nullptr)
+            return false;
+        const bool ok = std::fputs("5", f) >= 0;
+        return (std::fclose(f) == 0) && ok;
+    }
+#endif
+
+    // The "no dense copy" check beyond the operator new counter (which a malloc or an mmap would not move): the span and the
+    // handle forms run on a 1.5 million step sequence (96 MB) and the peak resident set must not grow by anything near a
+    // copy of it. Linux only (it reads and resets /proc/self/status VmHWM); skipped, with a note, where that is not possible.
+    static void case_no_copy_rss()
+    {
+#if defined(__linux__)
+        const long before0 = peak_rss_kb();
+        if (before0 < 0 || !reset_peak_rss())
+        {
+            std::printf("    no-copy RSS check skipped (no /proc/self/clear_refs)\n");
+            return;
+        }
+        const int N = 1500000;
+        SeqH q;
+        {
+            Err er = junk_err();
+            for (int i = 0; i < N; ++i)
+            {
+                const Base b = Cubic::at(1.0e-6 * i);
+                if (BCLIBCFFI_traj_seq_append(q.s, &b, &er) != BCLIBCFFI_OK)
+                {
+                    V3_CHECK(false);
+                    return;
+                }
+            }
+        }
+        i32 n = 0;
+        const Base *data = BCLIBCFFI_traj_seq_data(q.s, &n);
+        V3_CHECK(n == N && data != nullptr);
+        if (n != N || data == nullptr)
+            return;
+        const double sz_kb = static_cast<double>(sizeof(Base)) * N / 1024.0;
+        if (!reset_peak_rss()) // the build's own peak (the vector's growth) is behind us: measure from here
+        {
+            std::printf("    no-copy RSS check skipped (the peak could not be reset)\n");
+            return;
+        }
+        const long base = peak_rss_kb();
+        Canary<Base> c;
+        Err er = junk_err();
+        i32 bad = 0;
+        for (int rep = 0; rep < 4; ++rep)
+        {
+            const double t = 0.3 + 0.1 * rep + 0.37e-6;
+            bad += BCLIBCFFI_traj_get_at(data, n, BCLIBCFFI_INTERP_KEY_TIME, t, 0.0, &c.v, &er) != BCLIBCFFI_OK;
+            bad += BCLIBCFFI_traj_get_at(data, n, BCLIBCFFI_INTERP_KEY_POS_X, Cubic::x(t), t - 0.01, &c.v, &er) != BCLIBCFFI_OK;
+            bad += BCLIBCFFI_traj_get_at_slant_height(data, n, 0.05, Cubic::y(t) * std::cos(0.05) - Cubic::x(t) * std::sin(0.05), &c.v, &er) != BCLIBCFFI_OK;
+            bad += BCLIBCFFI_traj_interpolate_at(data, n, 1000000 + rep, BCLIBCFFI_INTERP_KEY_TIME, 1.0e-6 * (1000000 + rep) + 3.0e-7, &c.v, &er) != BCLIBCFFI_OK;
+            bad += BCLIBCFFI_traj_seq_get_at(q.s, BCLIBCFFI_INTERP_KEY_TIME, t, 0.0, &c.v, &er) != BCLIBCFFI_OK;
+            bad += BCLIBCFFI_traj_seq_get_at(q.s, BCLIBCFFI_INTERP_KEY_POS_X, Cubic::x(t), t - 0.01, &c.v, &er) != BCLIBCFFI_OK;
+            bad += BCLIBCFFI_traj_seq_get_at_slant_height(q.s, 0.05, Cubic::y(t) * std::cos(0.05) - Cubic::x(t) * std::sin(0.05), &c.v, &er) != BCLIBCFFI_OK;
+            bad += BCLIBCFFI_traj_seq_interpolate_at(q.s, 1000000 + rep, BCLIBCFFI_INTERP_KEY_TIME, 1.0e-6 * (1000000 + rep) + 3.0e-7, &c.v, &er) != BCLIBCFFI_OK;
+        }
+        const long after = peak_rss_kb();
+        V3_CHECK_CTX(bad == 0, "%d of the queries on the large sequence failed", (int)bad);
+        V3_CHECK(base >= 0 && after >= 0);
+        std::printf("    no-copy RSS: sequence %.0f kB, peak growth over the queries %ld kB\n", sz_kb, after - base);
+        // a dense copy would add the whole size; allow a tenth of it (page-table, stack, stdio noise)
+        V3_CHECK_CTX(after - base < static_cast<long>(sz_kb / 10.0), "the peak resident set grew by %ld kB over the queries on a %.0f kB sequence: a dense copy", after - base, sz_kb);
+#else
+        std::printf("    no-copy RSS check skipped (not Linux)\n");
+#endif
+    }
+
     static void case_null_and_err_null()
     {
         SeqH q;
@@ -1743,6 +2117,14 @@ namespace v3t
             V3_RUN("hermite step convention", case_hermite);
             V3_RUN("span forms copy nothing", case_no_copy);
             V3_RUN("NULL and err == NULL", case_null_and_err_null);
+            V3_RUN("exact-match epsilon", case_exact_epsilon);
+            V3_RUN("start-step exact match", case_start_step_exact);
+            V3_RUN("target index upper clamp", case_target_upper_clamp);
+            V3_RUN("slant ox0 == ox2", case_slant_equal_ends);
+            V3_RUN("NaN value", case_nan_value);
+            V3_RUN("NULL before key", case_null_before_key);
+            V3_RUN("data pointer reallocation", case_data_pointer_realloc);
+            V3_RUN("no copy: peak RSS", case_no_copy_rss);
         }
         if (all || std::strcmp(which, "dense") == 0)
         {

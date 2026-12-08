@@ -408,7 +408,7 @@ namespace v3t
         {
             push_traj(o.d, o.n, c.v);
             V3_CHECK_CTX(c.v.reserved == 0, "the reserved member of the result is %d, not 0", (int)c.v.reserved);
-            V3_CHECK_CTX(c.v.flag == flag, "the result flag is %d, the argument was %d", (int)c.v.flag, (int)flag);
+            V3_CHECK_CTX(c.v.flag == (flag & 63), "the result flag is %d, the argument was %d (the valid bits are 0..5: the result is the argument & 63)", (int)c.v.flag, (int)flag);
         }
         else
             V3_CHECK_CTX(c.untouched(), "interpolate_trajectory_data wrote its output on status %d", (int)rc);
@@ -418,7 +418,7 @@ namespace v3t
     {
         Out o;
         const auto r = bclibc::BCLIBC_TrajectoryData::interpolate(static_cast<bclibc::BCLIBC_TrajectoryData_InterpKey>(key), v, to_core_row(t0), to_core_row(t1), to_core_row(t2),
-                                                                  static_cast<bclibc::BCLIBC_TrajFlag>(flag), static_cast<bclibc::BCLIBC_InterpMethod>(method));
+                                                                  static_cast<bclibc::BCLIBC_TrajFlag>(flag & 63), static_cast<bclibc::BCLIBC_InterpMethod>(method));
         if (bclibc::has_error(r))
             fill_from_core(o, r.error());
         else
@@ -476,6 +476,31 @@ namespace v3t
             V3_CHECK(z.msg == "Linear interpolation failed: zero division");
             (void)d0;
             (void)d1;
+        }
+        // Flag values outside 0..63 (M7): the unknown bits are ignored (header), the result flag is `flag & 63`, the rest of the
+        // row is the core's answer for the masked flag (never the undefined conversion of an out-of-range enum)
+        {
+            const i32 odd[] = {64, 65, 72, 127, 128, 192, 255, 256, 4096, -1, -64, 0x7fffffff, static_cast<i32>(0x80000000u), 0x40000008, static_cast<i32>(0xFFFFFFC0u)};
+            for (int method = 0; method < 2; ++method)
+                for (i32 f : odd)
+                {
+                    const Out a = abi_itd(BCLIBCFFI_TRAJ_KEY_DISTANCE, 1.2, &rows[0], &rows[1], &rows[2], f, method);
+                    compare(a, core_itd(BCLIBCFFI_TRAJ_KEY_DISTANCE, 1.2, rows[0], rows[1], rows[2], f & 63, method), fmt("flag %d (masked %d) method %d", (int)f, (int)(f & 63), method));
+                    compare(a, abi_itd(BCLIBCFFI_TRAJ_KEY_DISTANCE, 1.2, &rows[0], &rows[1], &rows[2], f & 63, method), fmt("flag %d vs its masked value", (int)f));
+                    V3_CHECK_CTX(a.rc == BCLIBCFFI_OK, "flag %d: rc %d", (int)f, (int)a.rc);
+                }
+        }
+        // both an unknown key and an unknown method: the key is reported (it is tested first), the method's text is not
+        {
+            for (i32 key : {-1, 16, 99})
+                for (i32 method : {2, -1, 99})
+                {
+                    const Out b = abi_itd(key, 1.0, &rows[0], &rows[1], &rows[2], 8, method);
+                    V3_CHECK_CTX(b.rc == BCLIBCFFI_ERR_INVALID_ARGUMENT && b.msg == "BCLIBCFFI_interpolate_trajectory_data: unknown key", "key %d method %d: rc %d \"%s\"", (int)key, (int)method, (int)b.rc, b.msg.c_str());
+                }
+            // the key FLAG (valid value) with an unknown method: the method is the error (the key check passes)
+            const Out c2 = abi_itd(BCLIBCFFI_TRAJ_KEY_FLAG, 1.0, &rows[0], &rows[1], &rows[2], 8, 7);
+            V3_CHECK_CTX(c2.rc == BCLIBCFFI_ERR_INVALID_ARGUMENT && c2.msg == "BCLIBCFFI_interpolate_trajectory_data: unknown method", "key FLAG method 7: rc %d \"%s\"", (int)c2.rc, c2.msg.c_str());
         }
         // NULL pointers (before the key and the method), err == NULL
         {
