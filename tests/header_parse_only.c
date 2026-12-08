@@ -3,8 +3,8 @@
 #define BCLIBC_FFI_PARSE_ONLY
 #include "bclibc/ffi/bclibc_ffi_v3.h"
 
-#define BCLIBC_T_STR2(x) #x
-#define BCLIBC_T_STR(x) BCLIBC_T_STR2(x)
+#define BCLIBC_T_STR2(...) #__VA_ARGS__
+#define BCLIBC_T_STR(...) BCLIBC_T_STR2(__VA_ARGS__)
 
 /* BCLIBC_API expands to nothing: the string of its expansion is "" (size 1). A visibility attribute or a declspec makes it larger. */
 typedef char bclibc_api_is_empty[(sizeof(BCLIBC_T_STR(BCLIBC_API)) == 1) ? 1 : -1];
