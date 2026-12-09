@@ -1191,6 +1191,7 @@ static bool test_zero_point_fast_paths_fail()
         for (int ridder = 0; ridder < 2; ++ridder)
         {
             TINY_BCLIBC_ZeroPointResult zp;
+            tiny_bclibc__set_error("stale message"); // each entry must write its own message
             const int rc = ridder ? tiny_bclibc_find_zero_point_ridder(&tb_props, c.dist_ft, &zp)
                                   : tiny_bclibc_find_zero_point(&tb_props, c.dist_ft, &zp);
             const char *name = ridder ? "tiny_bclibc_find_zero_point_ridder" : "tiny_bclibc_find_zero_point";
@@ -1217,6 +1218,67 @@ static bool test_zero_point_fast_paths_fail()
         {
             std::printf("FAIL: an angle entry fails\n");
             ok = false;
+        }
+    }
+    return ok;
+}
+
+// The exact edges of the two fast paths of the point entries, on the tiny side alone (the props are edited directly, so
+// the cutoff terms are controlled one at a time): the 1e-2 ft threshold, the calc_step term (sight height 0), the cant
+// cosine term, and a strict `<` at both edges. Every call starts from a stale message, so a message that is still there
+// afterwards was written by that entry itself. A target outside the cutoff must not report the fast-path message (it may
+// succeed or fail for another reason: only the cutoff is under test).
+static bool test_zero_point_cutoff_edges()
+{
+    const char *const kMsg = "Zero-angle fast path did not evaluate a trajectory point";
+    struct Case { const char *name; real_t sight; real_t calc_step; real_t cant_cos; real_t dist; bool fast; };
+    const real_t kThr = REAL_C(1e-2);
+    // cant: |sh| = 0.5 * 0.4 = 0.2, cutoff 0.4 (without the cant cosine it would be 0.8)
+    const real_t cant_cut = REAL_C(2.0) * tiny_bclibc__fmax(TINY_BCLIBC_FABS(REAL_C(0.5) * REAL_C(0.4)), REAL_C(0.0025));
+    // sight 0, calc_step 0.007: the calc_step term alone gives the cutoff 0.014
+    const real_t step_cut = REAL_C(2.0) * tiny_bclibc__fmax(REAL_C(0.0), REAL_C(0.007));
+    // sight height only: cutoff 2 * 0.3 * 1 = 0.6
+    const real_t sight_cut = REAL_C(2.0) * tiny_bclibc__fmax(TINY_BCLIBC_FABS(REAL_C(1.0) * REAL_C(0.3)), REAL_C(0.0025));
+    const Case cases[] = {
+        {"threshold: just inside 1e-2", REAL_C(0.0), REAL_C(0.0001), REAL_C(1.0), kThr * REAL_C(0.99), true},
+        {"threshold: exactly 1e-2 (strict <)", REAL_C(0.0), REAL_C(0.0001), REAL_C(1.0), kThr, false},
+        {"threshold: just outside 1e-2", REAL_C(0.0), REAL_C(0.0001), REAL_C(1.0), kThr * REAL_C(1.01), false},
+        {"calc_step term: just inside", REAL_C(0.0), REAL_C(0.007), REAL_C(1.0), step_cut * REAL_C(0.99), true},
+        {"calc_step term: exactly the cutoff", REAL_C(0.0), REAL_C(0.007), REAL_C(1.0), step_cut, false},
+        {"calc_step term: just outside", REAL_C(0.0), REAL_C(0.007), REAL_C(1.0), step_cut * REAL_C(1.01), false},
+        {"sight term: just inside", REAL_C(0.3), REAL_C(0.0025), REAL_C(1.0), sight_cut * REAL_C(0.99), true},
+        {"sight term: exactly the cutoff", REAL_C(0.3), REAL_C(0.0025), REAL_C(1.0), sight_cut, false},
+        {"sight term: just outside", REAL_C(0.3), REAL_C(0.0025), REAL_C(1.0), sight_cut * REAL_C(1.01), false},
+        {"cant cosine: just inside", REAL_C(0.4), REAL_C(0.0025), REAL_C(0.5), cant_cut * REAL_C(0.99), true},
+        {"cant cosine: exactly the cutoff", REAL_C(0.4), REAL_C(0.0025), REAL_C(0.5), cant_cut, false},
+        {"cant cosine: 0.6 ft is outside (0.8 without the cosine)", REAL_C(0.4), REAL_C(0.0025), REAL_C(0.5), REAL_C(0.6), false},
+    };
+
+    bool ok = true;
+    for (const Case &c : cases)
+    {
+        TINY_BCLIBC_CurvePoint tb_curve[kG7TableSize];
+        TINY_BCLIBC_ShotProps props;
+        if (make_tiny_bclibc_shot_props(&props, tb_curve, G7_BASIC::BARREL_EL_RAD, 0.3281) != TINY_BCLIBC_OK)
+            return false;
+        props.sight_height = c.sight;
+        props.calc_step = c.calc_step;
+        props.cant_cosine = c.cant_cos;
+        for (int ridder = 0; ridder < 2; ++ridder)
+        {
+            TINY_BCLIBC_ZeroPointResult zp;
+            tiny_bclibc__set_error("stale message");
+            const int rc = ridder ? tiny_bclibc_find_zero_point_ridder(&props, c.dist, &zp)
+                                  : tiny_bclibc_find_zero_point(&props, c.dist, &zp);
+            const bool is_fast_msg = std::strcmp(tiny_bclibc_last_error(), kMsg) == 0;
+            const bool good = c.fast ? (rc == TINY_BCLIBC_ERR_RUNTIME && is_fast_msg) : !is_fast_msg;
+            std::printf("  %-58s %s: rc %d %s\n", c.name, ridder ? "ridder" : "newton", rc, good ? "ok" : "FAIL");
+            if (!good)
+            {
+                std::printf("FAIL: expected %s, rc %d, message \"%s\"\n", c.fast ? "the fast-path error" : "no fast-path error",
+                            rc, tiny_bclibc_last_error());
+                ok = false;
+            }
         }
     }
     return ok;
@@ -1539,6 +1601,7 @@ int main()
     all_pass &= test_ridder_default_iterations_converge();
     all_pass &= test_ridder_only_entries();
     all_pass &= test_zero_point_fast_paths_fail();
+    all_pass &= test_zero_point_cutoff_edges();
     all_pass &= test_downhill_no_hang();
     all_pass &= test_long_downhill_zero_point();
     all_pass &= test_vacuum_identity();
