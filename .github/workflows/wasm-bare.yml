@@ -53,12 +53,10 @@ jobs:
         with:
           node-version: "25"
 
-      - name: Install ninja and the host (wasmhost with wasmtime)
+      - name: Install ninja and the host (wasmhost with wasmtime) from PyPI
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build
           uv venv
-          uv pip install --pre wasmhost wasmtime
+          uv pip install --pre wasmhost wasmtime ninja
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Build the native library
