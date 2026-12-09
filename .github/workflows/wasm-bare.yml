@@ -1,7 +1,7 @@
 name: WASM (bare module)
 
 # The bare WebAssembly module (no Emscripten, imports nothing) built with each toolchain and checked against the native
-# library through the same flat C ABI: tests/wasm_parity/parity.py. See "Bare WebAssembly build" in the README.
+# library through the same flat C ABI v3: tests/wasm_parity/parity.py. See "Bare WebAssembly build" in the README.
 
 on:
   pull_request:
@@ -65,6 +65,9 @@ jobs:
         run: |
           cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/native --target bclibc_ffi
+
+      - name: Parity script smoke test (native only, ABI v3 engine API)
+        run: python tests/wasm_parity/parity.py --native build/native/libbclibc_ffi.so --native-only
 
       # --- wasi-sdk ---
       - name: Cache wasi-sdk
