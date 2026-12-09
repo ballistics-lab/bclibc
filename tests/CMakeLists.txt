@@ -68,7 +68,7 @@ add_test(NAME bclibc_test_ffi_fixed_stats COMMAND bclibc_test_ffi_fixed_stats)
 #
 #   test_ffi_layout.c      pure C99, -Wall -Wextra -pedantic -Werror: every offset, size, member type and enum value of
 #                          plan 1.3/1.4, and get_layout() against offsetof()
-#   test_ffi_engine.cpp    the 45 signatures of plan 1.5 at compile time and the phase 3 oracle (see the block below)
+#   test_ffi_engine.cpp    the 45 signatures of plan 1.5 at compile time and the direct-core oracle (see the block below)
 #   check_ffi_v3_header.cmake  header text: 45 symbols, no ERR_GENERIC, no removed v2 types, no v2 coexistence remnant
 #   check_ffi_exports.cmake    the shared library exports exactly those 45 names (Linux, version script)
 # ---------------------------------------------------------------------------------------------------------------------
@@ -95,12 +95,11 @@ else()
     message(WARNING "No C compiler: bclibc_test_ffi_layout (the ABI v3 C99 layout test) is not built")
 endif()
 
-# The ABI engine tests (phase 3). One binary holds the C ABI layer (bclibc_ffi.cpp compiled in) and the
+# The ABI engine tests. One binary holds the C ABI layer (bclibc_ffi.cpp compiled in) and the
 # C++ core it wraps, as bclibc_test_zero_close_target: linking the shared bclibc_ffi next to bclibc_core would load the core
 # twice (an ODR violation under ASan), and the oracle needs the core's own BCLIBC_BaseEngine in the same process.
 #   test_ffi_engine.cpp  the direct-core oracle (12 operations x 6 methods, bit for bit), the plan 4.3 cases and the compile-time
-#                        signature checks of phase 2. Argument: matrix | chain | cases | all [case name filter]. RED until the
-#                        phase 3 engine functions exist (the link fails on them).
+#                        signature checks. Argument: matrix | chain | cases | all [case name filter].
 #   test_ffi_errors.cpp  Error.message verbatim, the 9 core kinds, payloads, no status 5, NULL arguments, err == NULL
 #   test_ffi_enums.cpp   compile-time only: the v3 enums against the core's (no ABI function)
 # Both runtime tests take minutes under Debug + ASan (a search is 30 to 100 integrations, run on the ABI path and on the core path).
@@ -117,8 +116,7 @@ endforeach()
 set_tests_properties(bclibc_test_ffi_engine PROPERTIES TIMEOUT 1800)
 set_tests_properties(bclibc_test_ffi_errors PROPERTIES TIMEOUT 900)
 
-# ABI v3 phase 4 (dense TrajSeq, span free functions, stateless helpers); written before the implementation, RED until it lands
-# (the link fails on the traj_seq_* / traj_interpolate_at symbols and the v3 helper definitions).
+# ABI v3 dense TrajSeq, span free functions and stateless helpers.
 #   test_ffi_traj_seq.cpp  argument cases | dense | golden | all. cases: status codes, payloads, start_from_time, Hermite cases, no
 #                          dense copy (an operator new counter), NULL / err == NULL. dense: engine_integrate into a TrajSeq against
 #                          integrate_filtered(..., &dense) for 6 methods, append, partial stream after a failure. golden: the

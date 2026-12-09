@@ -150,6 +150,15 @@ static void test_zero_and_apex()
     CHECK(sc::find_apex_adaptive_shot(&s, BCLIBCFFI_INTEGRATION_CASH_KARP, 1e-6, 1e-6, &apex, nullptr,
                                             &err) == BCLIBCFFI_OK);
     CHECK(apex.height_ft > 0.0);
+    CHECK(apex.flag == BCLIBCFFI_TRAJ_FLAG_APEX);
+
+    // The allowed zero error the wrappers pass (1e-2 ft): with no sight height the close-target cutoff is only 2 * calc_step
+    // (0.005 ft here), so a 0.008 ft target is on the fast path because of that constant alone: OK without a point.
+    s.sight_height_ft = 0.0;
+    BCLIBCFFI_ZeroPointResult zp;
+    std::memset(&zp, 0xFF, sizeof zp);
+    CHECK(sc::find_zero_point_shot(&s, 0.008, &zp, &err) == BCLIBCFFI_OK);
+    CHECK(zp.has_point == 0);
 }
 
 

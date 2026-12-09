@@ -310,8 +310,9 @@ since there is no Emscripten glue to do it:
 - The memory is the module's own (exported as `memory`, 17 pages to start, grows on its own up to 2 GiB,
   `BCLIBC_WASM_MAX_MEMORY`; the shadow stack is 1 MiB, `BCLIBC_WASM_STACK_SIZE`). Nothing is passed in. After any call
   that may allocate, take `memory.buffer` again: a grown memory detaches the old `ArrayBuffer`.
-- `malloc` and `free` are exported: put arguments into the module's memory and free what a call hands back
-  (`BCLIBCFFI_free_trajectory` for the records).
+- `malloc` and `free` are exported: put arguments into the module's memory and free what you allocated. The
+  records of `BCLIBCFFI_engine_integrate` are owned by the engine (valid until its next integrate or destroy): there is no
+  free function for them.
 - Pointers and `size_t` are 4 bytes, so read struct fields at the offsets `BCLIBCFFI_get_layout()` reports.
 - `src/wasm/bare_runtime.cpp` is what keeps WASI out: libc++'s abort as a trap and, for wasi-sdk specifically, inert
   stand-ins for the parts of its libc that pull in stdio/the clock/the stack-protector seed (zig's own libc already

@@ -427,11 +427,14 @@ def build_cases():
         Case("RK4 vacuum (pressure 0)", 0, op_integrate(REQ), shot=shot_values(pressure_hpa=0.0, barrel_elevation_rad=0.01)),
         Case("RK4 no Coriolis (NaN lat)", 0, op_integrate(REQ), shot=shot_values(latitude_deg=float("nan"), azimuth_deg=float("nan"), barrel_elevation_rad=0.004)),
         Case("RK4 cant 5deg, look 3deg", 0, op_integrate(REQ), shot=shot_values(cant_angle_rad=math.radians(5), look_angle_rad=math.radians(3), barrel_elevation_rad=0.004)),
-        Case("RK4 zero out of range 20000yd (error path)", 0, op_zero_angle(60000.0), error_path=True),
+        Case("RK4 zero beyond the range 20000yd (ZERO_FINDING, error path)", 0, op_zero_angle(60000.0), error_path=True),
         Case("RK4 error_at_distance, target never reached", 0, op_error_at_distance(0.004, 1e8, 0.0)),
         Case("TSITOURAS error_at_distance, target never reached", 5, op_error_at_distance(0.004, 1e8, 0.0)),
         Case("RK4 default limits zero_angle lofted high 300ft", 0, op_zero_angle(D900, "BCLIBCFFI_engine_find_zero_angle", 1, stats=False), rel_tol=1e-6),
         Case("RK4 default limits zero 3500yd (altitude limit)", 0, op_zero_angle(10500.0)),
+        Case("RK4 zero_init very close shot (DONE path)", 0, op_init_zero(1e-6)),
+        Case("RK4 zero_angle_with_fallback 300yd", 0, op_zero_angle(D900, "BCLIBCFFI_engine_zero_angle_with_fallback")),
+        Case("RK4 zero_angle_with_fallback 20000yd (error path)", 0, op_zero_angle(60000.0, "BCLIBCFFI_engine_zero_angle_with_fallback"), error_path=True),
         Case("RK4 trajectory_data_from_base", 0, op_from_base(31)),
         Case("RK4 engine-free scalars", 0, op_scalars),
     ]
@@ -444,6 +447,10 @@ def build_cases():
     cases += [
         Case("RK4 tight limits zero_angle lofted high 300ft", 0, op_zero_angle(D900, "BCLIBCFFI_engine_find_zero_angle", 1, stats=False), cfg=TIGHT, rel_tol=1e-6),
         Case("TSITOURAS tight limits zero 200yd", 5, op_zero_angle(600.0), cfg=TIGHT),
+        # the Ridder fallback of the with_fallback entries: the tight limits make the Newton search give up on some shots
+        Case("RK4 tight limits zero_angle_with_fallback 200yd", 0, op_zero_angle(600.0, "BCLIBCFFI_engine_zero_angle_with_fallback"), cfg=TIGHT),
+        Case("EULER tight limits zero_angle_with_fallback 500yd", 1, op_zero_angle(1500.0, "BCLIBCFFI_engine_zero_angle_with_fallback"), cfg=TIGHT),
+        Case("RK4 tight limits zero_point_with_fallback 500yd", 0, op_zero_point(1500.0), cfg=TIGHT),
         # the span / sequence lookups and the interpolation helpers: no integration, plain arithmetic, the same bits
         Case("span get_at time=0.35", 0, op_span_get_at(0, 0.35)),
         Case("span get_at pos_x=1000", 0, op_span_get_at(2, 1000.0)),
@@ -598,6 +605,8 @@ def main():
                 print(f"FAIL {case.label:50} NATIVE EXCEPTION {type(ex).__name__}: {ex}"); failures += 1; continue
             if case.error_path and rc == 0:
                 print(f"FAIL {case.label:50} was meant to fail"); failures += 1; continue
+            if not case.error_path and rc != 0:
+                print(f"FAIL {case.label:50} unexpected status {rc}"); failures += 1; continue
             print(f"{case.label:50} status {rc}, {len(fields)} fields")
         print(f"\n{'FAILED: ' + str(failures) + ' case(s)' if failures else 'all cases ran'}")
         return 1 if failures else 0
@@ -623,6 +632,8 @@ def main():
             ok, line = compare(case.label, nat, wa, args.max_ulp, case.rel_tol)
             if case.error_path and nat[0] == 0:
                 ok, line = False, f"{case.label:50} the call was meant to fail natively"
+            elif not case.error_path and (nat[0] != 0 or wa[0] != 0):
+                ok, line = False, f"{case.label:50} unexpected status (native {nat[0]}, wasm {wa[0]}); mark it error_path if intended"
             print(("" if ok else "FAIL ") + line)
             failures += not ok
     print(f"\n{'FAILED: ' + str(failures) + ' case(s)' if failures else 'all cases agree'}")

@@ -854,7 +854,7 @@ extern "C"
         return ok(err);
     }
     // ============================================================================
-    // Dense trajectory (phase 4): one call of the core's BCLIBC_BaseTrajSeq member per function; the span forms call the
+    // Dense trajectory: one call of the core's BCLIBC_BaseTrajSeq member per function; the span forms call the
     // core's span free functions (BCLIBC_span_*) on the caller's steps in place (X6: nothing is copied or allocated).
     // Order of the checks: a NULL argument, then a negative `count`, then an unknown key, then the core.
     // ============================================================================

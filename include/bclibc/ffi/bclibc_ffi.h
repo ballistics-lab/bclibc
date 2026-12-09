@@ -56,8 +56,8 @@
  *    NULL; only the return value then reports the failure. Every other pointer parameter is non-NULL unless it is
  *    marked nullable; a NULL one gives BCLIBCFFI_ERR_INVALID_ARGUMENT with the message
  *    "BCLIBCFFI_<function>: NULL argument", where `<function>` is the exported name without its `BCLIBCFFI_` prefix
- *    (for example "BCLIBCFFI_engine_find_apex: NULL argument"). An engine operation that needs a configuration and a shot, called before
- *    `set_config` and `set_shot` have succeeded, gives BCLIBCFFI_ERR_LOGIC with "BCLIBCFFI_<function>: call
+ *    (for example "BCLIBCFFI_engine_find_apex: NULL argument"). An engine operation that needs a configuration and a
+ *    shot, called before `set_config` and `set_shot` have succeeded, gives BCLIBCFFI_ERR_LOGIC with "BCLIBCFFI_<function>: call
  *    set_config/set_shot first". Those two texts and "BCLIBCFFI_<function>: <reason>" are the messages that originate
  *    in this ABI; every other message is the core's. Two of the reasons are fixed texts, with the INVALID_ARGUMENT status:
  *    a key outside the range of its enum gives "BCLIBCFFI_<function>: unknown key" (`engine_integrate_at`, the sequence,
