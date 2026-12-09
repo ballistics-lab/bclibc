@@ -22,7 +22,7 @@
 // The control: without Coriolis (no latitude, or a latitude without azimuth = flat fire) the two OFF routes agree exactly,
 // and differ clearly from Coriolis ON (see check_coriolis_off_unchanged).
 
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -54,14 +54,14 @@ static const int kG7Size = static_cast<int>(sizeof kG7 / sizeof kG7[0]);
 static double g_mach[sizeof kG7 / sizeof kG7[0]];
 static double g_cd[sizeof kG7 / sizeof kG7[0]];
 
-static BCLIBCFFI_Shot make_shot(double latitude_deg, double azimuth_deg, double elevation_deg)
+static sc::Shot make_shot(double latitude_deg, double azimuth_deg, double elevation_deg)
 {
     for (int i = 0; i < kG7Size; ++i)
     {
         g_mach[i] = kG7[i].mach;
         g_cd[i] = kG7[i].cd;
     }
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.31;
     s.weight_grain = 168.0;
@@ -93,9 +93,9 @@ static BCLIBCFFI_Shot make_shot(double latitude_deg, double azimuth_deg, double 
 }
 
 // The record at the range of the shot, integrated with the adaptive `method` at rtol = atol = tol.
-static bool fire(const BCLIBCFFI_Shot &shot, int32_t method, double tol, double range_m, BCLIBCFFI_TrajectoryData *out)
+static bool fire(const sc::Shot &shot, int32_t method, double tol, double range_m, BCLIBCFFI_TrajectoryData *out)
 {
-    BCLIBCFFI_TrajectoryRequest req;
+    sc::TrajectoryRequest req;
     std::memset(&req, 0, sizeof req);
     req.range_limit_ft = range_m * kFt;
     req.range_step_ft = range_m * kFt;
@@ -104,16 +104,16 @@ static bool fire(const BCLIBCFFI_Shot &shot, int32_t method, double tol, double 
     BCLIBCFFI_TrajectoryData *rec = nullptr;
     int32_t n = 0, dn = 0, reason = 0;
     BCLIBCFFI_Error err;
-    const int32_t rc = BCLIBCFFI_integrate_adaptive_shot(&shot, method, tol, tol, &req, 0, &rec, &n, nullptr, &dn, &reason, nullptr, &err);
+    const int32_t rc = sc::integrate_adaptive_shot(&shot, method, tol, tol, &req, 0, &rec, &n, nullptr, &dn, &reason, nullptr, &err);
     if (rc != BCLIBCFFI_OK || n < 1)
     {
         std::fprintf(stderr, "  integrate_adaptive_shot failed: rc %d (%s)\n", (int)rc, rc != BCLIBCFFI_OK ? err.message : "no record");
         if (rec)
-            BCLIBCFFI_free_trajectory(rec);
+            sc::free_trajectory(rec);
         return false;
     }
     *out = rec[n - 1];
-    BCLIBCFFI_free_trajectory(rec);
+    sc::free_trajectory(rec);
     return true;
 }
 

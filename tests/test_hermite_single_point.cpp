@@ -17,7 +17,7 @@
 // Python engine.
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -54,14 +54,14 @@ static double g_cd[sizeof kG7 / sizeof kG7[0]];
 
 // 800 m/s, G7 0.31 (175 gr, .308, 1.24 in), 5 cm sight, the barrel elevated by elevation_deg. No minimum velocity: the
 // apex of a steep shot is a slow point.
-static BCLIBCFFI_Shot make_shot(int32_t method, double elevation_deg)
+static sc::Shot make_shot(int32_t method, double elevation_deg)
 {
     for (int i = 0; i < kG7Size; ++i)
     {
         g_mach[i] = kG7[i].mach;
         g_cd[i] = kG7[i].cd;
     }
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.31;
     s.weight_grain = 175.0;
@@ -106,22 +106,22 @@ static const Engine kEngines[] = {
 };
 static const double kRelTol = 1e-6, kAbsTol = 1e-6; // wide steps: the interpolation is what is under test
 
-static BCLIBCFFI_Shot shot_of(const Engine &e, double elevation_deg)
+static sc::Shot shot_of(const Engine &e, double elevation_deg)
 {
     return make_shot(e.adaptive ? BCLIBCFFI_INTEGRATION_RK4 : e.method, elevation_deg);
 }
 
-static int32_t apex(const Engine &e, const BCLIBCFFI_Shot &shot, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err)
+static int32_t apex(const Engine &e, const sc::Shot &shot, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err)
 {
-    return e.adaptive ? BCLIBCFFI_find_apex_adaptive_shot(&shot, e.method, kRelTol, kAbsTol, out, nullptr, err)
-                      : BCLIBCFFI_find_apex_shot(&shot, out, err);
+    return e.adaptive ? sc::find_apex_adaptive_shot(&shot, e.method, kRelTol, kAbsTol, out, nullptr, err)
+                      : sc::find_apex_shot(&shot, out, err);
 }
 
-static int32_t at(const Engine &e, const BCLIBCFFI_Shot &shot, int32_t key, double value, BCLIBCFFI_Interception *out,
+static int32_t at(const Engine &e, const sc::Shot &shot, int32_t key, double value, sc::Interception *out,
                   BCLIBCFFI_Error *err)
 {
-    return e.adaptive ? BCLIBCFFI_integrate_at_adaptive_shot(&shot, e.method, kRelTol, kAbsTol, key, value, out, nullptr, err)
-                      : BCLIBCFFI_integrate_at_shot(&shot, key, value, out, err);
+    return e.adaptive ? sc::integrate_at_adaptive_shot(&shot, e.method, kRelTol, kAbsTol, key, value, out, nullptr, err)
+                      : sc::integrate_at_shot(&shot, key, value, out, err);
 }
 
 // The records of the trajectory filter (rows of the request), and the raw stream when want_dense.
@@ -129,28 +129,28 @@ struct Run
 {
     BCLIBCFFI_TrajectoryData *records = nullptr;
     int32_t count = 0;
-    BCLIBCFFI_DenseStep *dense = nullptr;
+    sc::DenseStep *dense = nullptr;
     int32_t dense_count = 0;
     ~Run()
     {
-        BCLIBCFFI_free_trajectory(records);
-        BCLIBCFFI_free_base_trajectory(dense);
+        sc::free_trajectory(records);
+        sc::free_base_trajectory(dense);
     }
 };
 
-static int32_t run_filter(const Engine &e, const BCLIBCFFI_Shot &shot, double range_limit_ft, double time_step, int32_t flags,
+static int32_t run_filter(const Engine &e, const sc::Shot &shot, double range_limit_ft, double time_step, int32_t flags,
                           bool want_dense, Run &r, BCLIBCFFI_Error *err)
 {
-    BCLIBCFFI_TrajectoryRequest req;
+    sc::TrajectoryRequest req;
     std::memset(&req, 0, sizeof req);
     req.range_limit_ft = range_limit_ft;
     req.time_step = time_step;
     req.filter_flags = flags;
     int32_t reason = 0;
     if (e.adaptive)
-        return BCLIBCFFI_integrate_adaptive_shot(&shot, e.method, kRelTol, kAbsTol, &req, want_dense ? 1 : 0, &r.records,
+        return sc::integrate_adaptive_shot(&shot, e.method, kRelTol, kAbsTol, &req, want_dense ? 1 : 0, &r.records,
                                                  &r.count, &r.dense, &r.dense_count, &reason, nullptr, err);
-    return BCLIBCFFI_integrate_dense_shot(&shot, &req, want_dense ? 1 : 0, &r.records, &r.count, &r.dense, &r.dense_count,
+    return sc::integrate_dense_shot(&shot, &req, want_dense ? 1 : 0, &r.records, &r.count, &r.dense, &r.dense_count,
                                           &reason, err);
 }
 
@@ -165,7 +165,7 @@ static void test_find_apex_is_filter_row()
     for (const Engine &e : kEngines)
         for (double el : {5.0, 45.0, 89.99})
         {
-            const BCLIBCFFI_Shot shot = shot_of(e, el);
+            const sc::Shot shot = shot_of(e, el);
             BCLIBCFFI_Error err;
             BCLIBCFFI_TrajectoryData a;
             std::memset(&a, 0, sizeof a);
@@ -193,7 +193,7 @@ static void test_find_apex_is_filter_row()
 }
 
 // ---- (2) integrate_at TIME and MACH equal the filter row at the same time.
-static void expect_row_equals_interception(const char *what, const Engine &e, double el, const BCLIBCFFI_Interception &q,
+static void expect_row_equals_interception(const char *what, const Engine &e, double el, const sc::Interception &q,
                                            const BCLIBCFFI_TrajectoryData &row)
 {
     const BCLIBCFFI_TrajectoryData &f = q.full_data;
@@ -222,12 +222,12 @@ static void test_integrate_at_is_filter_row()
     for (const Engine &e : kEngines)
         for (double el : {3.0, 45.0})
         {
-            const BCLIBCFFI_Shot shot = shot_of(e, el);
+            const sc::Shot shot = shot_of(e, el);
             BCLIBCFFI_Error err;
             // TIME: the row the filter samples at t.
             for (double t : {0.37, 1.1})
             {
-                BCLIBCFFI_Interception q;
+                sc::Interception q;
                 std::memset(&q, 0, sizeof q);
                 CHECK(at(e, shot, BCLIBCFFI_INTERP_KEY_TIME, t, &q, &err) == BCLIBCFFI_OK);
                 Run r;
@@ -241,7 +241,7 @@ static void test_integrate_at_is_filter_row()
             // halfway between its value at t = 0 and at t = 1.1 s, then the row the filter samples at that time (Mach is
             // linear in time inside a step in both).
             {
-                BCLIBCFFI_Interception q0, q1, q;
+                sc::Interception q0, q1, q;
                 std::memset(&q0, 0, sizeof q0);
                 std::memset(&q1, 0, sizeof q1);
                 std::memset(&q, 0, sizeof q);
@@ -284,7 +284,7 @@ struct Hermite
     }
 };
 
-static void hermite_state(const BCLIBCFFI_DenseStep &a, const BCLIBCFFI_DenseStep &b, double t, BCLIBCFFI_DenseStep &o)
+static void hermite_state(const sc::DenseStep &a, const sc::DenseStep &b, double t, sc::DenseStep &o)
 {
     o.time = t;
     o.px = Hermite::pos(t, a.time, b.time, a.px, b.px, a.vx, b.vx);
@@ -296,7 +296,7 @@ static void hermite_state(const BCLIBCFFI_DenseStep &a, const BCLIBCFFI_DenseSte
     o.mach = a.mach + (t - a.time) / (b.time - a.time) * (b.mach - a.mach);
 }
 
-static bool same_state(const BCLIBCFFI_DenseStep &a, const BCLIBCFFI_DenseStep &b, double tol)
+static bool same_state(const sc::DenseStep &a, const sc::DenseStep &b, double tol)
 {
     return near(a.time, b.time, tol) && near(a.px, b.px, tol) && near(a.py, b.py, tol) && near(a.pz, b.pz, tol) &&
            near(a.vx, b.vx, tol) && near(a.vy, b.vy, tol) && near(a.vz, b.vz, tol) && near(a.mach, b.mach, tol);
@@ -308,7 +308,7 @@ static void test_dense_get_at_is_hermite()
     {
         if (!e.adaptive)
             continue;
-        const BCLIBCFFI_Shot shot = shot_of(e, 5.0);
+        const sc::Shot shot = shot_of(e, 5.0);
         BCLIBCFFI_Error err;
         Run r;
         CHECK(run_filter(e, shot, 1e7, 0.0, BCLIBCFFI_TRAJ_FLAG_NONE, true, r, &err) == BCLIBCFFI_OK);
@@ -326,15 +326,15 @@ static void test_dense_get_at_is_hermite()
         for (int32_t i = 1; i + 1 <= apex_idx; ++i)
             if (r.dense[i + 1].time - r.dense[i].time > r.dense[k + 1].time - r.dense[k].time)
                 k = i;
-        const BCLIBCFFI_DenseStep &a = r.dense[k], &b = r.dense[k + 1];
+        const sc::DenseStep &a = r.dense[k], &b = r.dense[k + 1];
         std::fprintf(stderr, "  %-9s %d steps, wide step %d: dt %.4f s\n", e.name, r.dense_count, k, b.time - a.time);
         CHECK(b.time - a.time > 0.05);
 
         // TIME
         {
             const double t = a.time + 0.43 * (b.time - a.time);
-            BCLIBCFFI_DenseStep got, want;
-            CHECK(BCLIBCFFI_dense_get_at(r.dense, r.dense_count, BCLIBCFFI_INTERP_KEY_TIME, t, 0.0, &got, &err) == BCLIBCFFI_OK);
+            sc::DenseStep got, want;
+            CHECK(BCLIBCFFI_traj_get_at(r.dense, r.dense_count, BCLIBCFFI_INTERP_KEY_TIME, t, 0.0, &got, &err) == BCLIBCFFI_OK);
             hermite_state(a, b, t, want);
             const bool ok = same_state(got, want, 1e-9);
             if (!ok)
@@ -354,8 +354,8 @@ static void test_dense_get_at_is_hermite()
                 else
                     hi = mid;
             }
-            BCLIBCFFI_DenseStep got, want;
-            CHECK(BCLIBCFFI_dense_get_at(r.dense, r.dense_count, BCLIBCFFI_INTERP_KEY_POS_X, x, 0.0, &got, &err) == BCLIBCFFI_OK);
+            sc::DenseStep got, want;
+            CHECK(BCLIBCFFI_traj_get_at(r.dense, r.dense_count, BCLIBCFFI_INTERP_KEY_POS_X, x, 0.0, &got, &err) == BCLIBCFFI_OK);
             hermite_state(a, b, 0.5 * (lo + hi), want);
             want.px = x;
             const bool ok = same_state(got, want, 1e-9);
@@ -367,9 +367,9 @@ static void test_dense_get_at_is_hermite()
         // Slant height (look angle 0 is the height; the stream up to the apex is monotone in it).
         {
             const double t = a.time + 0.57 * (b.time - a.time);
-            BCLIBCFFI_DenseStep want, got;
+            sc::DenseStep want, got;
             hermite_state(a, b, t, want);
-            CHECK(BCLIBCFFI_dense_get_at_slant_height(r.dense, apex_idx + 1, 0.0, want.py, &got, &err) == BCLIBCFFI_OK);
+            CHECK(BCLIBCFFI_traj_get_at_slant_height(r.dense, apex_idx + 1, 0.0, want.py, &got, &err) == BCLIBCFFI_OK);
             const bool ok = same_state(got, want, 1e-9);
             if (!ok)
                 std::fprintf(stderr, "  %s slant: t %.9f (hermite %.9f) x %.9f (%.9f)\n", e.name, got.time, want.time, got.px,

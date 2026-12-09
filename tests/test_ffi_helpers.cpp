@@ -7,11 +7,7 @@
 //   - the phase 0 goldens recorded at 57bc92f (tests/ffi_p4_golden.inc);
 //   - the status codes, payloads, messages and NULL / err == NULL / outputs-untouched rules of the three fallible helpers.
 //
-// The four names that collide with v2 (get_layout, base_traj_interpolate, interpolate_2pt, interpolate_trajectory_data) are
-// spelled with their FINAL names here: the header's COEXISTENCE macros map them onto BCLIBCFFI_v3_* (while v2 exists the
-// library exports the prefixed names). In the messages the final name is used, never the prefixed one.
-//
-// No template of the standard library is instantiated over an ABI type whose name exists in both headers.
+// In the messages the function name is the final one (`BCLIBCFFI_<name>: ...`).
 #include <chrono>
 #include <limits>
 

@@ -1,6 +1,6 @@
 // test_vacuum.cpp -- a vacuum (pressure 0) is drag-free flight, and a state that goes non-finite stops with an error.
 //
-// A vacuum atmosphere (BCLIBCFFI_Shot::pressure_hpa == 0) has density ratio 0 at every altitude. The density-ratio-for-altitude
+// A vacuum atmosphere (sc::Shot::pressure_hpa == 0) has density ratio 0 at every altitude. The density-ratio-for-altitude
 // computation divided by the base pressure, 0 / 0 = NaN once the shot was more than 30 ft from the muzzle altitude; the
 // integrators carried the NaN, no terminator ever compared true, and integrate / find_apex / find_max_range / every zero
 // search never returned (also Cash-Karp, Dormand-Prince and Tsitouras).
@@ -13,7 +13,7 @@
 // with no time limit in the test: before the check they never returned.
 
 #include "bclibc/base_types.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -39,9 +39,9 @@ static const double kV = 800.0;                   // muzzle velocity (fps)
 static const double kG = 9.80665 / 0.3048;                 // |gravity| (ft/s^2), the config's
 static const double kElev = 30.0 * M_PI / 180.0;  // rises 2486 ft and flies 17.2 kft: far more than 30 ft
 
-static BCLIBCFFI_Shot make_shot(int32_t method, double pressure_hpa = 0.0)
+static sc::Shot make_shot(int32_t method, double pressure_hpa = 0.0)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.243;
     s.weight_grain = 175.0;
@@ -93,39 +93,39 @@ static const Engine kEngines[] = {
 
 static const double kRelTol = 1e-9, kAbsTol = 1e-9;
 
-static int32_t do_integrate(const Engine &e, const BCLIBCFFI_Shot &s, const BCLIBCFFI_TrajectoryRequest &req,
+static int32_t do_integrate(const Engine &e, const sc::Shot &s, const sc::TrajectoryRequest &req,
                             BCLIBCFFI_TrajectoryData **recs, int32_t *n, BCLIBCFFI_Error *err)
 {
     int32_t reason = 0;
     if (e.adaptive)
     {
         int32_t dn = 0;
-        return BCLIBCFFI_integrate_adaptive_shot(&s, e.method, kRelTol, kAbsTol, &req, 0, recs, n, nullptr, &dn,
+        return sc::integrate_adaptive_shot(&s, e.method, kRelTol, kAbsTol, &req, 0, recs, n, nullptr, &dn,
                                                  &reason, nullptr, err);
     }
-    return BCLIBCFFI_integrate_shot(&s, &req, recs, n, &reason, err);
+    return sc::integrate_shot(&s, &req, recs, n, &reason, err);
 }
 
-static int32_t do_apex(const Engine &e, const BCLIBCFFI_Shot &s, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err)
+static int32_t do_apex(const Engine &e, const sc::Shot &s, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err)
 {
     if (e.adaptive)
-        return BCLIBCFFI_find_apex_adaptive_shot(&s, e.method, kRelTol, kAbsTol, out, nullptr, err);
-    return BCLIBCFFI_find_apex_shot(&s, out, err);
+        return sc::find_apex_adaptive_shot(&s, e.method, kRelTol, kAbsTol, out, nullptr, err);
+    return sc::find_apex_shot(&s, out, err);
 }
 
-static int32_t do_max_range(const Engine &e, const BCLIBCFFI_Shot &s, BCLIBCFFI_MaxRangeResult *out,
+static int32_t do_max_range(const Engine &e, const sc::Shot &s, BCLIBCFFI_MaxRangeResult *out,
                             BCLIBCFFI_Error *err)
 {
     if (e.adaptive)
-        return BCLIBCFFI_find_max_range_adaptive_shot(&s, e.method, kRelTol, kAbsTol, 0.0, 90.0, out, nullptr, err);
-    return BCLIBCFFI_find_max_range_shot(&s, 0.0, 90.0, out, err);
+        return sc::find_max_range_adaptive_shot(&s, e.method, kRelTol, kAbsTol, 0.0, 90.0, out, nullptr, err);
+    return sc::find_max_range_shot(&s, 0.0, 90.0, out, err);
 }
 
-static int32_t do_zero(const Engine &e, const BCLIBCFFI_Shot &s, double d_ft, double *angle, BCLIBCFFI_Error *err)
+static int32_t do_zero(const Engine &e, const sc::Shot &s, double d_ft, double *angle, BCLIBCFFI_Error *err)
 {
     if (e.adaptive)
-        return BCLIBCFFI_find_zero_angle_adaptive_shot(&s, e.method, kRelTol, kAbsTol, d_ft, angle, nullptr, err);
-    return BCLIBCFFI_find_zero_angle_shot(&s, d_ft, angle, err);
+        return sc::find_zero_angle_adaptive_shot(&s, e.method, kRelTol, kAbsTol, d_ft, angle, nullptr, err);
+    return sc::find_zero_angle_shot(&s, d_ft, angle, err);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -134,9 +134,9 @@ static int32_t do_zero(const Engine &e, const BCLIBCFFI_Shot &s, double d_ft, do
 
 static void test_vacuum_rows(const Engine &e)
 {
-    BCLIBCFFI_Shot s = make_shot(e.method);
+    sc::Shot s = make_shot(e.method);
     s.config.cStepMultiplier = e.step_multiplier;
-    BCLIBCFFI_TrajectoryRequest req{12000.0, 1000.0, 0.0, BCLIBCFFI_TRAJ_FLAG_RANGE};
+    sc::TrajectoryRequest req{12000.0, 1000.0, 0.0, BCLIBCFFI_TRAJ_FLAG_RANGE};
     BCLIBCFFI_TrajectoryData *recs = nullptr;
     int32_t n = 0;
     BCLIBCFFI_Error err;
@@ -171,12 +171,12 @@ static void test_vacuum_rows(const Engine &e)
         std::fprintf(stderr, "  %s: rows deviate from the parabola by %.6f ft (limit %.4f)\n", e.name, worst, e.tol_ft);
     CHECK(worst < e.tol_ft);
     CHECK(rows_high >= 6); // the shot really is more than 30 ft off the muzzle altitude, up and down
-    BCLIBCFFI_free_trajectory(recs);
+    sc::free_trajectory(recs);
 }
 
 static void test_vacuum_apex(const Engine &e)
 {
-    BCLIBCFFI_Shot s = make_shot(e.method);
+    sc::Shot s = make_shot(e.method);
     s.config.cStepMultiplier = e.step_multiplier;
     BCLIBCFFI_TrajectoryData apex;
     BCLIBCFFI_Error err;
@@ -196,7 +196,7 @@ static void test_vacuum_apex(const Engine &e)
 
 static void test_vacuum_max_range(const Engine &e)
 {
-    BCLIBCFFI_Shot s = make_shot(e.method);
+    sc::Shot s = make_shot(e.method);
     s.config.cStepMultiplier = e.step_multiplier;
     BCLIBCFFI_MaxRangeResult r;
     BCLIBCFFI_Error err;
@@ -233,7 +233,7 @@ static double closed_form_zero(double sight_ft, double d)
 
 static void test_vacuum_zero(const Engine &e)
 {
-    BCLIBCFFI_Shot s = make_shot(e.method);
+    sc::Shot s = make_shot(e.method);
     s.config.cStepMultiplier = e.step_multiplier;
     s.sight_height_ft = 0.1 * 3.28084;
     const double d = 300.0 * 3.28084;
@@ -259,15 +259,15 @@ static void test_vacuum_zero(const Engine &e)
 struct Bad
 {
     const char *what;
-    void (*apply)(BCLIBCFFI_Shot &);
+    void (*apply)(sc::Shot &);
 };
 
 static const Bad kBad[] = {
-    {"gravity NaN", [](BCLIBCFFI_Shot &s) { s.config.cGravityConstant = std::nan(""); }},
-    {"pressure NaN", [](BCLIBCFFI_Shot &s) { s.pressure_hpa = std::nan(""); }},
-    {"temperature NaN", [](BCLIBCFFI_Shot &s) { s.temp_c = std::nan(""); }},
-    {"muzzle velocity NaN", [](BCLIBCFFI_Shot &s) { s.muzzle_velocity_fps = std::nan(""); }},
-    {"elevation NaN", [](BCLIBCFFI_Shot &s) { s.barrel_elevation_rad = std::nan(""); }},
+    {"gravity NaN", [](sc::Shot &s) { s.config.cGravityConstant = std::nan(""); }},
+    {"pressure NaN", [](sc::Shot &s) { s.pressure_hpa = std::nan(""); }},
+    {"temperature NaN", [](sc::Shot &s) { s.temp_c = std::nan(""); }},
+    {"muzzle velocity NaN", [](sc::Shot &s) { s.muzzle_velocity_fps = std::nan(""); }},
+    {"elevation NaN", [](sc::Shot &s) { s.barrel_elevation_rad = std::nan(""); }},
 };
 
 static void check_error(const char *what, const Engine &e, const char *entry, int32_t rc, const BCLIBCFFI_Error &err)
@@ -285,18 +285,18 @@ static void test_non_finite(const Engine &e)
     for (const Bad &b : kBad)
     {
         // Pressure NaN and temperature NaN need a shot that gets above the 30 ft band; the others are bad from the start.
-        BCLIBCFFI_Shot s = make_shot(e.method, 1013.25);
+        sc::Shot s = make_shot(e.method, 1013.25);
         s.config.cStepMultiplier = e.step_multiplier;
         b.apply(s);
         BCLIBCFFI_Error err;
 
-        BCLIBCFFI_TrajectoryRequest req{12000.0, 1000.0, 0.0, BCLIBCFFI_TRAJ_FLAG_RANGE};
+        sc::TrajectoryRequest req{12000.0, 1000.0, 0.0, BCLIBCFFI_TRAJ_FLAG_RANGE};
         BCLIBCFFI_TrajectoryData *recs = nullptr;
         int32_t n = 0;
         std::memset(&err, 0, sizeof err);
         int32_t rc = do_integrate(e, s, req, &recs, &n, &err);
         check_error(b.what, e, "integrate", rc, err);
-        if (rc == BCLIBCFFI_OK) BCLIBCFFI_free_trajectory(recs);
+        if (rc == BCLIBCFFI_OK) sc::free_trajectory(recs);
 
         BCLIBCFFI_TrajectoryData apex;
         std::memset(&err, 0, sizeof err);
@@ -320,7 +320,7 @@ static void test_non_finite(const Engine &e)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Part 3: an inconsistent raw atmosphere (BCLIBCFFI_ShotProps::atmo takes p0 and density_ratio separately): base pressure 0
+// Part 3: an inconsistent raw atmosphere (the core atmosphere takes p0 and density_ratio separately): base pressure 0
 // with a non-zero density ratio. A vacuum is no air at any altitude, as Python (pressure <= 0 -> density 0); the stored
 // density ratio must not apply within 30 ft of the base altitude while 0 applies beyond it.
 // ---------------------------------------------------------------------------------------------------------------------

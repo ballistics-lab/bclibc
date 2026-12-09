@@ -22,7 +22,7 @@
 // convention from the filter rows (the Hermite is first order for Euler, which is documented, not special-cased).
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -55,14 +55,14 @@ static double g_mach[sizeof kG7 / sizeof kG7[0]];
 static double g_cd[sizeof kG7 / sizeof kG7[0]];
 
 // 800 m/s, G7 0.31 (175 gr, .308, 1.24 in), 5 cm sight, the barrel elevated by elevation_deg above a level look angle.
-static BCLIBCFFI_Shot make_shot(int32_t method, double elevation_deg, double step_multiplier = 1.0)
+static sc::Shot make_shot(int32_t method, double elevation_deg, double step_multiplier = 1.0)
 {
     for (int i = 0; i < kG7Size; ++i)
     {
         g_mach[i] = kG7[i].mach;
         g_cd[i] = kG7[i].cd;
     }
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.31;
     s.weight_grain = 175.0;
@@ -105,37 +105,37 @@ static const Engine kEngines[] = {
 };
 static const double kRelTol = 1e-9, kAbsTol = 1e-9;
 
-static int32_t apex(const Engine &e, const BCLIBCFFI_Shot &shot, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err)
+static int32_t apex(const Engine &e, const sc::Shot &shot, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err)
 {
-    return e.adaptive ? BCLIBCFFI_find_apex_adaptive_shot(&shot, e.method, kRelTol, kAbsTol, out, nullptr, err)
-                      : BCLIBCFFI_find_apex_shot(&shot, out, err);
+    return e.adaptive ? sc::find_apex_adaptive_shot(&shot, e.method, kRelTol, kAbsTol, out, nullptr, err)
+                      : sc::find_apex_shot(&shot, out, err);
 }
 
-static int32_t at(const Engine &e, const BCLIBCFFI_Shot &shot, int32_t key, double value, BCLIBCFFI_Interception *out,
+static int32_t at(const Engine &e, const sc::Shot &shot, int32_t key, double value, sc::Interception *out,
                   BCLIBCFFI_Error *err)
 {
-    return e.adaptive ? BCLIBCFFI_integrate_at_adaptive_shot(&shot, e.method, kRelTol, kAbsTol, key, value, out, nullptr, err)
-                      : BCLIBCFFI_integrate_at_shot(&shot, key, value, out, err);
+    return e.adaptive ? sc::integrate_at_adaptive_shot(&shot, e.method, kRelTol, kAbsTol, key, value, out, nullptr, err)
+                      : sc::integrate_at_shot(&shot, key, value, out, err);
 }
 
 // The shot of an engine; the fixed-step methods read it in shot.method, the adaptive entry points take it as an argument.
-static BCLIBCFFI_Shot shot_of(const Engine &e, double elevation_deg, double step_multiplier = 1.0)
+static sc::Shot shot_of(const Engine &e, double elevation_deg, double step_multiplier = 1.0)
 {
     return make_shot(e.adaptive ? BCLIBCFFI_INTEGRATION_RK4 : e.method, elevation_deg, step_multiplier);
 }
 
 // The truth: the same method with a 1000 times smaller step (fixed-step) or the default adaptive controller (whose steps
 // are not tied to calc_step, so the reference is the same call at a stricter tolerance).
-static int32_t ref_at(const Engine &e, int32_t key, double value, double elevation_deg, BCLIBCFFI_Interception *out,
+static int32_t ref_at(const Engine &e, int32_t key, double value, double elevation_deg, sc::Interception *out,
                       BCLIBCFFI_Error *err)
 {
     if (e.adaptive)
     {
-        const BCLIBCFFI_Shot shot = shot_of(e, elevation_deg);
-        return BCLIBCFFI_integrate_at_adaptive_shot(&shot, e.method, 1e-12, 1e-12, key, value, out, nullptr, err);
+        const sc::Shot shot = shot_of(e, elevation_deg);
+        return sc::integrate_at_adaptive_shot(&shot, e.method, 1e-12, 1e-12, key, value, out, nullptr, err);
     }
-    const BCLIBCFFI_Shot shot = shot_of(e, elevation_deg, 0.001);
-    return BCLIBCFFI_integrate_at_shot(&shot, key, value, out, err);
+    const sc::Shot shot = shot_of(e, elevation_deg, 0.001);
+    return sc::integrate_at_shot(&shot, key, value, out, err);
 }
 
 static void test_apex_in_first_step()
@@ -144,7 +144,7 @@ static void test_apex_in_first_step()
     for (const Engine &e : kEngines)
         for (double el : elevations)
         {
-            const BCLIBCFFI_Shot shot = shot_of(e, el);
+            const sc::Shot shot = shot_of(e, el);
             BCLIBCFFI_TrajectoryData a;
             BCLIBCFFI_Error err;
             std::memset(&a, 0, sizeof a);
@@ -157,7 +157,7 @@ static void test_apex_in_first_step()
 
             // The apex of a 0.001 deg shot: vy0 = 0.0140 m/s, g = 9.81 -> 1.4 ms, 10 nm above the muzzle: the point is
             // known analytically to within drag, which acts on vy at the 1e-4 level here.
-            BCLIBCFFI_Interception ref;
+            sc::Interception ref;
             const int32_t rrc = ref_at(e, BCLIBCFFI_INTERP_KEY_VEL_Y, 0.0, el, &ref, &err);
             CHECK(rrc == BCLIBCFFI_OK);
             if (rrc != BCLIBCFFI_OK)
@@ -183,8 +183,8 @@ static void test_time_in_first_step()
         for (double el : {0.0, 0.001, 1.0})
             for (double t : {0.0, 0.0005, 0.001, 0.002})
             {
-                const BCLIBCFFI_Shot shot = shot_of(e, el);
-                BCLIBCFFI_Interception r;
+                const sc::Shot shot = shot_of(e, el);
+                sc::Interception r;
                 BCLIBCFFI_Error err;
                 std::memset(&r, 0, sizeof r);
                 const int32_t rc = at(e, shot, BCLIBCFFI_INTERP_KEY_TIME, t, &r, &err);
@@ -194,7 +194,7 @@ static void test_time_in_first_step()
                 CHECK(rc == BCLIBCFFI_OK);
                 if (rc != BCLIBCFFI_OK)
                     continue;
-                BCLIBCFFI_Interception ref;
+                sc::Interception ref;
                 const int32_t rrc = ref_at(e, BCLIBCFFI_INTERP_KEY_TIME, t, el, &ref, &err);
                 CHECK(rrc == BCLIBCFFI_OK);
                 if (rrc != BCLIBCFFI_OK)
@@ -264,8 +264,8 @@ static void test_later_crossings_unchanged()
     for (const Guard &g : kGuard)
     {
         const Engine &e = kEngines[g.engine];
-        const BCLIBCFFI_Shot shot = shot_of(e, g.elevation_deg);
-        BCLIBCFFI_Interception r;
+        const sc::Shot shot = shot_of(e, g.elevation_deg);
+        sc::Interception r;
         BCLIBCFFI_Error err;
         std::memset(&r, 0, sizeof r);
         const int32_t rc = at(e, shot, g.key, g.target, &r, &err);
@@ -297,8 +297,8 @@ static void print_guard()
             for (const GuardCase &c : kGuardCases)
             {
                 const Engine &e = kEngines[ei];
-                const BCLIBCFFI_Shot shot = shot_of(e, el);
-                BCLIBCFFI_Interception r;
+                const sc::Shot shot = shot_of(e, el);
+                sc::Interception r;
                 BCLIBCFFI_Error err;
                 std::memset(&r, 0, sizeof r);
                 if (at(e, shot, c.key, c.target, &r, &err) != BCLIBCFFI_OK)

@@ -17,7 +17,7 @@
 // Through the C ABI (fixed-step and adaptive methods) and through the C++ core.
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -50,9 +50,9 @@ static const BCLIBCFFI_Wind kHead1000[] = {{30.0 * kFt, 0.0, 1000.0 * kFt, kMaxW
 static const BCLIBCFFI_Wind kTwoSegments[] = {{10.0 * kFt, M_PI / 2.0, 300.0 * kFt, kMaxWindFt},
                                               {10.0 * kFt, 0.0, 5000.0 * kFt, kMaxWindFt}};
 
-static BCLIBCFFI_Shot make_shot(int32_t method, const BCLIBCFFI_Wind *winds, int32_t wind_count)
+static sc::Shot make_shot(int32_t method, const BCLIBCFFI_Wind *winds, int32_t wind_count)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.31;
     s.weight_grain = 175.0;
@@ -91,36 +91,36 @@ static bool is_adaptive(int32_t method)
 static const double kTol = 1e-8;
 
 // The miss of a shot fired at angle_rad: a single integration on a fresh engine (the first trial, never stale).
-static double abi_miss(const BCLIBCFFI_Shot &shot, int32_t method, double angle_rad, double d_ft)
+static double abi_miss(const sc::Shot &shot, int32_t method, double angle_rad, double d_ft)
 {
     BCLIBCFFI_Error err;
     double miss = 1e9;
-    BCLIBCFFI_StepStats stats;
+    sc::StepStats stats;
     const int32_t rc = is_adaptive(method)
-                           ? BCLIBCFFI_error_at_distance_adaptive_shot(&shot, method, kTol, kTol, angle_rad, d_ft, 0.0,
+                           ? sc::error_at_distance_adaptive_shot(&shot, method, kTol, kTol, angle_rad, d_ft, 0.0,
                                                                        &miss, nullptr, &stats, &err)
-                           : BCLIBCFFI_error_at_distance_shot(&shot, angle_rad, d_ft, 0.0, &miss, nullptr, &err);
+                           : sc::error_at_distance_shot(&shot, angle_rad, d_ft, 0.0, &miss, nullptr, &err);
     if (rc != BCLIBCFFI_OK)
         std::fprintf(stderr, "  error_at_distance failed: %s\n", err.message);
     return miss;
 }
 
-static int32_t abi_ridder(const BCLIBCFFI_Shot &shot, int32_t method, double d_ft, double *angle, BCLIBCFFI_Error *err)
+static int32_t abi_ridder(const sc::Shot &shot, int32_t method, double d_ft, double *angle, BCLIBCFFI_Error *err)
 {
-    BCLIBCFFI_StepStats stats;
+    sc::StepStats stats;
     // The Ridder-only search (lofted = 0, the lower arc): it brackets with find_max_range, whose trials fly past every wind
     // segment. find_zero_angle_shot tries Newton first, which stops at the target and never runs the sock off its end.
     return is_adaptive(method)
-               ? BCLIBCFFI_find_zero_angle_lofted_adaptive_shot(&shot, method, kTol, kTol, d_ft, 0, angle, &stats, err)
-               : BCLIBCFFI_find_zero_angle_lofted_shot(&shot, d_ft, 0, angle, err);
+               ? sc::find_zero_angle_lofted_adaptive_shot(&shot, method, kTol, kTol, d_ft, 0, angle, &stats, err)
+               : sc::find_zero_angle_lofted_shot(&shot, d_ft, 0, angle, err);
 }
 
-static int32_t abi_newton(const BCLIBCFFI_Shot &shot, int32_t method, double d_ft, double *angle, BCLIBCFFI_Error *err)
+static int32_t abi_newton(const sc::Shot &shot, int32_t method, double d_ft, double *angle, BCLIBCFFI_Error *err)
 {
-    BCLIBCFFI_StepStats stats;
+    sc::StepStats stats;
     return is_adaptive(method)
-               ? BCLIBCFFI_find_zero_angle_newton_adaptive_shot(&shot, method, kTol, kTol, d_ft, angle, &stats, err)
-               : BCLIBCFFI_find_zero_angle_newton_shot(&shot, d_ft, angle, err);
+               ? sc::find_zero_angle_newton_adaptive_shot(&shot, method, kTol, kTol, d_ft, angle, &stats, err)
+               : sc::find_zero_angle_newton_shot(&shot, d_ft, angle, err);
 }
 
 static const int32_t kMethods[] = {BCLIBCFFI_INTEGRATION_RK4, BCLIBCFFI_INTEGRATION_EULER,
@@ -132,7 +132,7 @@ static void check_zero_with_wind(const char *what, const BCLIBCFFI_Wind *winds, 
     const double d = 600.0 * kFt;
     for (int32_t method : kMethods)
     {
-        const BCLIBCFFI_Shot shot = make_shot(method, winds, n);
+        const sc::Shot shot = make_shot(method, winds, n);
         BCLIBCFFI_Error err;
         double ridder = 0.0, newton = 0.0;
         const int32_t rc1 = abi_ridder(shot, method, d, &ridder, &err);
@@ -169,22 +169,22 @@ static void test_abi_max_range_with_wind()
         std::memset(&calm, 0, sizeof calm);
         std::memset(&head, 0, sizeof head);
         std::memset(&tail, 0, sizeof tail);
-        const BCLIBCFFI_Shot s0 = make_shot(method, nullptr, 0);
-        const BCLIBCFFI_Shot s1 = make_shot(method, dir0_2000, 1);
-        const BCLIBCFFI_Shot s2 = make_shot(method, dirpi_2000, 1);
-        BCLIBCFFI_StepStats stats;
+        const sc::Shot s0 = make_shot(method, nullptr, 0);
+        const sc::Shot s1 = make_shot(method, dir0_2000, 1);
+        const sc::Shot s2 = make_shot(method, dirpi_2000, 1);
+        sc::StepStats stats;
         int32_t rc[3];
         if (is_adaptive(method))
         {
-            rc[0] = BCLIBCFFI_find_max_range_adaptive_shot(&s0, method, kTol, kTol, 0.0, 90.0, &calm, &stats, &err);
-            rc[1] = BCLIBCFFI_find_max_range_adaptive_shot(&s1, method, kTol, kTol, 0.0, 90.0, &head, &stats, &err);
-            rc[2] = BCLIBCFFI_find_max_range_adaptive_shot(&s2, method, kTol, kTol, 0.0, 90.0, &tail, &stats, &err);
+            rc[0] = sc::find_max_range_adaptive_shot(&s0, method, kTol, kTol, 0.0, 90.0, &calm, &stats, &err);
+            rc[1] = sc::find_max_range_adaptive_shot(&s1, method, kTol, kTol, 0.0, 90.0, &head, &stats, &err);
+            rc[2] = sc::find_max_range_adaptive_shot(&s2, method, kTol, kTol, 0.0, 90.0, &tail, &stats, &err);
         }
         else
         {
-            rc[0] = BCLIBCFFI_find_max_range_shot(&s0, 0.0, 90.0, &calm, &err);
-            rc[1] = BCLIBCFFI_find_max_range_shot(&s1, 0.0, 90.0, &head, &err);
-            rc[2] = BCLIBCFFI_find_max_range_shot(&s2, 0.0, 90.0, &tail, &err);
+            rc[0] = sc::find_max_range_shot(&s0, 0.0, 90.0, &calm, &err);
+            rc[1] = sc::find_max_range_shot(&s1, 0.0, 90.0, &head, &err);
+            rc[2] = sc::find_max_range_shot(&s2, 0.0, 90.0, &tail, &err);
         }
         CHECK(rc[0] == BCLIBCFFI_OK && rc[1] == BCLIBCFFI_OK && rc[2] == BCLIBCFFI_OK);
         // The two opposite winds move the range to either side of the still-air one by at least a metre (the stale sock

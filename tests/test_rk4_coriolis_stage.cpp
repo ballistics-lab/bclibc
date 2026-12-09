@@ -10,7 +10,7 @@
 // height, calc_step multiplier 1, range 4000 m. The expected values were recorded from the Python RK4 engine
 // (rk4_engine) on that shot. With Coriolis off (no latitude) the result is the one the engine always gave.
 
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -43,14 +43,14 @@ static const int kG7Size = static_cast<int>(sizeof kG7 / sizeof kG7[0]);
 static double g_mach[sizeof kG7 / sizeof kG7[0]];
 static double g_cd[sizeof kG7 / sizeof kG7[0]];
 
-static BCLIBCFFI_Shot make_shot(double latitude_deg, double azimuth_deg)
+static sc::Shot make_shot(double latitude_deg, double azimuth_deg)
 {
     for (int i = 0; i < kG7Size; ++i)
     {
         g_mach[i] = kG7[i].mach;
         g_cd[i] = kG7[i].cd;
     }
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.31;
     s.weight_grain = 168.0;
@@ -82,9 +82,9 @@ static BCLIBCFFI_Shot make_shot(double latitude_deg, double azimuth_deg)
 }
 
 // The record at 4000 m of the shot.
-static bool fire(const BCLIBCFFI_Shot &shot, BCLIBCFFI_TrajectoryData *out)
+static bool fire(const sc::Shot &shot, BCLIBCFFI_TrajectoryData *out)
 {
-    BCLIBCFFI_TrajectoryRequest req;
+    sc::TrajectoryRequest req;
     std::memset(&req, 0, sizeof req);
     req.range_limit_ft = 4000.0 * kFt;
     req.range_step_ft = 4000.0 * kFt;
@@ -93,16 +93,16 @@ static bool fire(const BCLIBCFFI_Shot &shot, BCLIBCFFI_TrajectoryData *out)
     BCLIBCFFI_TrajectoryData *rec = nullptr;
     int32_t n = 0, reason = 0;
     BCLIBCFFI_Error err;
-    const int32_t rc = BCLIBCFFI_integrate_shot(&shot, &req, &rec, &n, &reason, &err);
+    const int32_t rc = sc::integrate_shot(&shot, &req, &rec, &n, &reason, &err);
     if (rc != BCLIBCFFI_OK || n < 1)
     {
         std::fprintf(stderr, "  integrate_shot failed: rc %d (%s)\n", (int)rc, rc != BCLIBCFFI_OK ? err.message : "no record");
         if (rec)
-            BCLIBCFFI_free_trajectory(rec);
+            sc::free_trajectory(rec);
         return false;
     }
     *out = rec[n - 1];
-    BCLIBCFFI_free_trajectory(rec);
+    sc::free_trajectory(rec);
     return true;
 }
 

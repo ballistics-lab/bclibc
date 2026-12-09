@@ -1,7 +1,7 @@
 /* ABI v3 phase 4: the header parses with BCLIBC_FFI_PARSE_ONLY (what a binding generator defines) from C and from C++, and
  * BCLIBC_API is then empty. Compiled twice by check_ffi_v3_header_compile.cmake (as C99 and as C++17); never linked. */
 #define BCLIBC_FFI_PARSE_ONLY
-#include "bclibc/ffi/bclibc_ffi_v3.h"
+#include "bclibc/ffi/bclibc_ffi.h"
 
 #define BCLIBC_T_STR2(x) #x
 #define BCLIBC_T_STR(x) BCLIBC_T_STR2(. x .) /* dots keep the argument non-empty: MSVC drops an empty stringification */

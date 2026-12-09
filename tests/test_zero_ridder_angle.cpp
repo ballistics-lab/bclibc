@@ -14,7 +14,7 @@
 // searches that never took that exit did not change (recorded values, zero_ridder_angle_guard.inc, `--print-guard`).
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -38,9 +38,9 @@ static const double kFt = 3.28084; // feet per metre
 static const double kMach[] = {0.0, 0.8, 1.2, 3.0};
 static const double kCd[] = {0.12, 0.13, 0.38, 0.30};
 
-static BCLIBCFFI_Shot make_abi_shot(double sight_m, double v_mps, double look_deg, double accuracy)
+static sc::Shot make_abi_shot(double sight_m, double v_mps, double look_deg, double accuracy)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.243;
     s.weight_grain = 175.0;
@@ -153,14 +153,14 @@ static void check_core(const Case &c)
 
 static void check_abi(const Case &c)
 {
-    const BCLIBCFFI_Shot shot = make_abi_shot(c.sight_m, c.v_mps, c.look_deg, c.accuracy);
+    const sc::Shot shot = make_abi_shot(c.sight_m, c.v_mps, c.look_deg, c.accuracy);
     const double d = c.target_m * kFt;
     BCLIBCFFI_Error err;
     double angle = 0.0;
     BCLIBCFFI_ZeroPointResult zp;
     std::memset(&zp, 0, sizeof zp);
-    const int32_t rc1 = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, d, 0, &angle, &err);
-    const int32_t rc2 = BCLIBCFFI_find_zero_point_lofted_shot(&shot, d, 0, &zp, &err);
+    const int32_t rc1 = sc::find_zero_angle_lofted_shot(&shot, d, 0, &angle, &err);
+    const int32_t rc2 = sc::find_zero_point_lofted_shot(&shot, d, 0, &zp, &err);
     CHECK((rc1 == BCLIBCFFI_OK) == (rc2 == BCLIBCFFI_OK));
     if (rc1 == BCLIBCFFI_OK && rc2 == BCLIBCFFI_OK)
     {
@@ -170,11 +170,11 @@ static void check_abi(const Case &c)
         CHECK(angle == zp.angle_rad);
     }
     // the adaptive variants run the same search
-    BCLIBCFFI_StepStats stats;
+    sc::StepStats stats;
     std::memset(&stats, 0, sizeof stats);
-    const int32_t rc3 = BCLIBCFFI_find_zero_angle_lofted_adaptive_shot(
+    const int32_t rc3 = sc::find_zero_angle_lofted_adaptive_shot(
         &shot, BCLIBCFFI_INTEGRATION_DORMAND_PRINCE, 1e-8, 1e-8, d, 0, &angle, &stats, &err);
-    const int32_t rc4 = BCLIBCFFI_find_zero_point_lofted_adaptive_shot(
+    const int32_t rc4 = sc::find_zero_point_lofted_adaptive_shot(
         &shot, BCLIBCFFI_INTEGRATION_DORMAND_PRINCE, 1e-8, 1e-8, d, 0, &zp, &stats, &err);
     CHECK((rc3 == BCLIBCFFI_OK) == (rc4 == BCLIBCFFI_OK));
     if (rc3 == BCLIBCFFI_OK && rc4 == BCLIBCFFI_OK)

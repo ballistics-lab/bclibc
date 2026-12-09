@@ -7,7 +7,7 @@
 //
 // Through the flat C ABI only. The bad-gravity calls never returned before the check, so the test has a time limit in CMake.
 
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -30,9 +30,9 @@ static int failures = 0;
 static const double kMach[] = {0.0, 0.8, 1.2, 3.0};
 static const double kCd[] = {0.26, 0.30, 0.55, 0.45};
 
-static BCLIBCFFI_Shot make_shot(int32_t method, double gravity)
+static sc::Shot make_shot(int32_t method, double gravity)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.243;
     s.weight_grain = 175.0;
@@ -72,41 +72,41 @@ static bool is_adaptive(int32_t m)
 }
 
 // Runs the four entry classes (and the single-point integrate); returns the number of the ones that returned OK.
-static int run_all(const BCLIBCFFI_Shot &s, BCLIBCFFI_Error errs[5], int32_t rcs[5])
+static int run_all(const sc::Shot &s, BCLIBCFFI_Error errs[5], int32_t rcs[5])
 {
     const bool ad = is_adaptive(s.method);
-    BCLIBCFFI_TrajectoryRequest req{3000.0, 300.0, 0.0, BCLIBCFFI_TRAJ_FLAG_RANGE};
+    sc::TrajectoryRequest req{3000.0, 300.0, 0.0, BCLIBCFFI_TRAJ_FLAG_RANGE};
     for (int i = 0; i < 5; ++i)
         std::memset(&errs[i], 0, sizeof errs[i]);
 
     {
         BCLIBCFFI_TrajectoryData *rec = nullptr;
         int32_t n = 0, reason = 0;
-        rcs[0] = ad ? BCLIBCFFI_integrate_adaptive_shot(&s, s.method, 1e-8, 1e-8, &req, 0, &rec, &n, nullptr, nullptr,
+        rcs[0] = ad ? sc::integrate_adaptive_shot(&s, s.method, 1e-8, 1e-8, &req, 0, &rec, &n, nullptr, nullptr,
                                                         &reason, nullptr, &errs[0])
-                    : BCLIBCFFI_integrate_shot(&s, &req, &rec, &n, &reason, &errs[0]);
+                    : sc::integrate_shot(&s, &req, &rec, &n, &reason, &errs[0]);
         if (rcs[0] == BCLIBCFFI_OK)
-            BCLIBCFFI_free_trajectory(rec);
+            sc::free_trajectory(rec);
     }
     {
         double angle = 0.0;
-        rcs[1] = ad ? BCLIBCFFI_find_zero_angle_adaptive_shot(&s, s.method, 1e-8, 1e-8, 300.0, &angle, nullptr, &errs[1])
-                    : BCLIBCFFI_find_zero_angle_shot(&s, 300.0, &angle, &errs[1]);
+        rcs[1] = ad ? sc::find_zero_angle_adaptive_shot(&s, s.method, 1e-8, 1e-8, 300.0, &angle, nullptr, &errs[1])
+                    : sc::find_zero_angle_shot(&s, 300.0, &angle, &errs[1]);
     }
     {
         BCLIBCFFI_MaxRangeResult r;
-        rcs[2] = ad ? BCLIBCFFI_find_max_range_adaptive_shot(&s, s.method, 1e-8, 1e-8, 0.0, 90.0, &r, nullptr, &errs[2])
-                    : BCLIBCFFI_find_max_range_shot(&s, 0.0, 90.0, &r, &errs[2]);
+        rcs[2] = ad ? sc::find_max_range_adaptive_shot(&s, s.method, 1e-8, 1e-8, 0.0, 90.0, &r, nullptr, &errs[2])
+                    : sc::find_max_range_shot(&s, 0.0, 90.0, &r, &errs[2]);
     }
     {
         BCLIBCFFI_TrajectoryData apex;
-        rcs[3] = ad ? BCLIBCFFI_find_apex_adaptive_shot(&s, s.method, 1e-8, 1e-8, &apex, nullptr, &errs[3])
-                    : BCLIBCFFI_find_apex_shot(&s, &apex, &errs[3]);
+        rcs[3] = ad ? sc::find_apex_adaptive_shot(&s, s.method, 1e-8, 1e-8, &apex, nullptr, &errs[3])
+                    : sc::find_apex_shot(&s, &apex, &errs[3]);
     }
     {
         BCLIBCFFI_ZeroPointResult z;
-        rcs[4] = ad ? BCLIBCFFI_find_zero_point_adaptive_shot(&s, s.method, 1e-8, 1e-8, 300.0, &z, nullptr, &errs[4])
-                    : BCLIBCFFI_find_zero_point_shot(&s, 300.0, &z, &errs[4]);
+        rcs[4] = ad ? sc::find_zero_point_adaptive_shot(&s, s.method, 1e-8, 1e-8, 300.0, &z, nullptr, &errs[4])
+                    : sc::find_zero_point_shot(&s, 300.0, &z, &errs[4]);
     }
     int ok = 0;
     for (int i = 0; i < 5; ++i)
@@ -120,7 +120,7 @@ static void test_bad_gravity()
     for (int32_t method : kMethods)
         for (double g : bad)
         {
-            const BCLIBCFFI_Shot s = make_shot(method, g);
+            const sc::Shot s = make_shot(method, g);
             BCLIBCFFI_Error errs[5];
             int32_t rcs[5];
             run_all(s, errs, rcs);
@@ -147,7 +147,7 @@ static void test_sane_gravity()
         int idx = 0;
         for (double g : {earth_g, moon_g})
         {
-            const BCLIBCFFI_Shot s = make_shot(method, g);
+            const sc::Shot s = make_shot(method, g);
             BCLIBCFFI_Error errs[5];
             int32_t rcs[5];
             const int ok = run_all(s, errs, rcs);
@@ -160,8 +160,8 @@ static void test_sane_gravity()
             BCLIBCFFI_TrajectoryData apex;
             BCLIBCFFI_Error err;
             const int32_t rc = is_adaptive(method)
-                                   ? BCLIBCFFI_find_apex_adaptive_shot(&s, method, 1e-8, 1e-8, &apex, nullptr, &err)
-                                   : BCLIBCFFI_find_apex_shot(&s, &apex, &err);
+                                   ? sc::find_apex_adaptive_shot(&s, method, 1e-8, 1e-8, &apex, nullptr, &err)
+                                   : sc::find_apex_shot(&s, &apex, &err);
             CHECK(rc == BCLIBCFFI_OK);
             apex_x[idx++] = apex.distance_ft;
         }

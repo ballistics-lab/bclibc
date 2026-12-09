@@ -2,10 +2,10 @@
 #   cmake -DHEADER=<path to bclibc_ffi.h> -P tests/check_ffi_v3_header.cmake
 #
 # What a compiler cannot see is checked on the text:
-#   - the v3 section is delimited by the comment markers  BCLIBCFFI_V3_BEGIN  and  BCLIBCFFI_V3_END  (phase 2 keeps the
-#     v2 declarations in the same header; in phase 5 the markers stay around what is then the whole API);
-#   - no ERR_GENERIC anywhere in the v3 section (the status 5 is reserved, plan 1.3), not even in a comment: the CI
+#   - the API is delimited by the comment markers  BCLIBCFFI_API_BEGIN  and  BCLIBCFFI_API_END;
+#   - no ERR_GENERIC anywhere in the header (the status 5 is reserved, plan 1.3), not even in a comment: the CI
 #     gate of phase 5 is `grep -n ERR_GENERIC src include` empty;
+#   - no remnant of the v2 coexistence: the BCLIBC_FFI_V3_H guard, the COEXIST macros, a `BCLIBCFFI_v3_` name;
 #   - exactly the 45 exported symbols of plan 1.5, each declared once with BCLIBC_API;
 #   - none of the v2 types or the wide types the plan removed (comments are stripped first for these).
 
@@ -15,47 +15,31 @@ endif()
 
 file(READ "${HEADER}" _text)
 
-string(FIND "${_text}" "BCLIBCFFI_V3_BEGIN" _begin)
-string(FIND "${_text}" "BCLIBCFFI_V3_END" _end)
+string(FIND "${_text}" "BCLIBCFFI_API_BEGIN" _begin)
+string(FIND "${_text}" "BCLIBCFFI_API_END" _end)
 if(_begin EQUAL -1 OR _end EQUAL -1 OR _end LESS _begin)
-    message(FATAL_ERROR "the v3 section markers BCLIBCFFI_V3_BEGIN / BCLIBCFFI_V3_END are missing or out of order in ${HEADER}")
+    message(FATAL_ERROR "the markers BCLIBCFFI_API_BEGIN / BCLIBCFFI_API_END are missing or out of order in ${HEADER}")
 endif()
 math(EXPR _len "${_end} - ${_begin}")
 string(SUBSTRING "${_text}" ${_begin} ${_len} _v3)
 
 set(_errors "")
 
-# 1. ERR_GENERIC, raw text (a comment counts).
-string(FIND "${_v3}" "ERR_GENERIC" _generic)
+# 1. ERR_GENERIC, raw text (a comment counts), in the whole header; and no v2 coexistence remnant.
+string(FIND "${_text}" "ERR_GENERIC" _generic)
 if(NOT _generic EQUAL -1)
-    string(APPEND _errors "ERR_GENERIC appears in the v3 section\n")
+    string(APPEND _errors "ERR_GENERIC appears in the header\n")
 endif()
+foreach(_old "BCLIBC_FFI_V3_H" "COEXIST" "BCLIBCFFI_v3_" "bclibc_ffi_v3.h")
+    string(FIND "${_text}" "${_old}" _pos)
+    if(NOT _pos EQUAL -1)
+        string(APPEND _errors "v2 coexistence remnant in the header: ${_old}\n")
+    endif()
+endforeach()
 
 # 2. The 45 symbols.
-set(_symbols
-    # general (2)
-    BCLIBCFFI_get_version BCLIBCFFI_get_layout
-    # lifecycle (4)
-    BCLIBCFFI_engine_create BCLIBCFFI_engine_destroy BCLIBCFFI_engine_set_method BCLIBCFFI_engine_get_method
-    # state (7)
-    BCLIBCFFI_engine_set_config BCLIBCFFI_engine_get_config BCLIBCFFI_engine_set_shot
-    BCLIBCFFI_engine_set_tolerances BCLIBCFFI_engine_get_tolerances BCLIBCFFI_engine_get_step_stats
-    BCLIBCFFI_engine_trajectory_data_from_base
-    # operations (12)
-    BCLIBCFFI_engine_integrate BCLIBCFFI_engine_integrate_at BCLIBCFFI_engine_find_apex
-    BCLIBCFFI_engine_error_at_distance BCLIBCFFI_engine_init_zero_calculation BCLIBCFFI_engine_find_max_range
-    BCLIBCFFI_engine_zero_angle_with_fallback BCLIBCFFI_engine_zero_angle BCLIBCFFI_engine_find_zero_angle
-    BCLIBCFFI_engine_zero_point_with_fallback BCLIBCFFI_engine_find_zero_point BCLIBCFFI_engine_range_for_angle
-    # dense trajectory (9)
-    BCLIBCFFI_traj_seq_create BCLIBCFFI_traj_seq_destroy BCLIBCFFI_traj_seq_append BCLIBCFFI_traj_seq_length
-    BCLIBCFFI_traj_seq_data BCLIBCFFI_traj_seq_get BCLIBCFFI_traj_seq_get_at BCLIBCFFI_traj_seq_get_at_slant_height
-    BCLIBCFFI_traj_seq_interpolate_at
-    # span forms (3)
-    BCLIBCFFI_traj_get_at BCLIBCFFI_traj_get_at_slant_height BCLIBCFFI_traj_interpolate_at
-    # stateless helpers (8)
-    BCLIBCFFI_get_correction BCLIBCFFI_calculate_energy BCLIBCFFI_calculate_ogw BCLIBCFFI_hermite
-    BCLIBCFFI_interpolate_3pt BCLIBCFFI_interpolate_2pt BCLIBCFFI_base_traj_interpolate
-    BCLIBCFFI_interpolate_trajectory_data)
+include("${CMAKE_CURRENT_LIST_DIR}/ffi_symbols.cmake")
+set(_symbols ${BCLIBCFFI_EXPECTED_SYMBOLS})
 list(LENGTH _symbols _n_symbols)
 if(NOT _n_symbols EQUAL 45)
     message(FATAL_ERROR "this script lists ${_n_symbols} symbols, the plan has 45 (2+4+7+12+9+3+8)")
@@ -70,7 +54,7 @@ foreach(_s IN LISTS _symbols)
     string(REGEX MATCHALL "BCLIBC_API[^;{}()]*[^A-Za-z0-9_]${_s}[ \t\r\n]*\\(" _decl "${_code}")
     list(LENGTH _decl _count)
     if(NOT _count EQUAL 1)
-        string(APPEND _errors "${_s}: ${_count} BCLIBC_API declarations in the v3 section, expected 1\n")
+        string(APPEND _errors "${_s}: ${_count} BCLIBC_API declarations in the header, expected 1\n")
     endif()
 endforeach()
 
@@ -78,7 +62,7 @@ endforeach()
 string(REGEX MATCHALL "BCLIBC_API[ \t\r\n]" _all_api "${_code}")
 list(LENGTH _all_api _n_api)
 if(NOT _n_api EQUAL 45)
-    string(APPEND _errors "${_n_api} BCLIBC_API declarations in the v3 section, expected exactly 45\n")
+    string(APPEND _errors "${_n_api} BCLIBC_API declarations in the header, expected exactly 45\n")
 endif()
 
 # 3. Types the plan removed or forbids (plan 1.1, 1.4 "Removed from v2").
@@ -88,7 +72,7 @@ set(_forbidden
     "BCLIBCFFI_TrajectoryRequest" "BCLIBCFFI_Interception" "BCLIBCFFI_BaseTrajBuf" "BCLIBCFFI_DenseStep")
 foreach(_f IN LISTS _forbidden)
     if(_code MATCHES "(^|[^A-Za-z0-9_])${_f}($|[^A-Za-z0-9_])")
-        string(APPEND _errors "forbidden token in the v3 section: ${_f}\n")
+        string(APPEND _errors "forbidden token in the header: ${_f}\n")
     endif()
 endforeach()
 
@@ -122,13 +106,7 @@ if(_freeze EQUAL -1)
     string(APPEND _errors "the header does not state that the symbol binding is frozen at the end of phase 5\n")
 endif()
 
-# 5. The include-order guard against the v2 header (while both exist).
-string(FIND "${_text}" "#ifdef BCLIBC_FFI_H" _guard)
-if(_guard EQUAL -1)
-    string(APPEND _errors "missing the '#ifdef BCLIBC_FFI_H' / #error guard against the v2 header\n")
-endif()
-
 if(_errors)
     message(FATAL_ERROR "ABI v3 header text check failed for ${HEADER}:\n${_errors}")
 endif()
-message(STATUS "ABI v3 header text check ok: 45 symbols, no ERR_GENERIC, no removed types")
+message(STATUS "ABI header text check ok: 45 symbols, no ERR_GENERIC, no removed types, no v2 coexistence remnant")

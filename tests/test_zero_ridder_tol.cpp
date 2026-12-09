@@ -9,7 +9,7 @@
 //   (b) the nine high-elevation points of py-ballisticcalc issue #204: the search must not fail and must hit;
 //   (c) the flat 300 m zero of a rifle bullet is where it always was.
 
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -42,7 +42,7 @@ static const int kG7Size = static_cast<int>(sizeof kG7 / sizeof kG7[0]);
 static double g_mach[sizeof kG7 / sizeof kG7[0]];
 static double g_cd[sizeof kG7 / sizeof kG7[0]];
 
-static BCLIBCFFI_Shot make_shot(double bc, double weight_gr, double diameter_in, double length_in, double mv_fps,
+static sc::Shot make_shot(double bc, double weight_gr, double diameter_in, double length_in, double mv_fps,
                                 double sight_ft, double look_rad, double step_multiplier)
 {
     for (int i = 0; i < kG7Size; ++i)
@@ -50,7 +50,7 @@ static BCLIBCFFI_Shot make_shot(double bc, double weight_gr, double diameter_in,
         g_mach[i] = kG7[i].mach;
         g_cd[i] = kG7[i].cd;
     }
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = bc;
     s.weight_grain = weight_gr;
@@ -82,13 +82,13 @@ static BCLIBCFFI_Shot make_shot(double bc, double weight_gr, double diameter_in,
 }
 
 // The miss of a shot fired at angle_rad: its height above the line of sight where it reaches the target.
-static double miss_at(const BCLIBCFFI_Shot &shot, double angle_rad, double distance_ft)
+static double miss_at(const sc::Shot &shot, double angle_rad, double distance_ft)
 {
     BCLIBCFFI_Error err;
     double miss = 1e9;
     const double tx = distance_ft * std::cos(shot.look_angle_rad);
     const double ty = distance_ft * std::sin(shot.look_angle_rad);
-    if (BCLIBCFFI_error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
+    if (sc::error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
         std::fprintf(stderr, "  error_at_distance failed: %s\n", err.message);
     return miss;
 }
@@ -105,14 +105,14 @@ static double miss_at(const BCLIBCFFI_Shot &shot, double angle_rad, double dista
 static void test_lofted_zero_hits()
 {
     const double targets_m[] = {50.0, 100.0, 300.0, 1000.0};
-    BCLIBCFFI_Shot shot = make_shot(0.243, 175.0, 0.308, 1.26, 800.0 * kFt, 0.05 * kFt, 0.0, 1.0);
+    sc::Shot shot = make_shot(0.243, 175.0, 0.308, 1.26, 800.0 * kFt, 0.05 * kFt, 0.0, 1.0);
     shot.config.cMinimumVelocity = 0.0;
     for (double t : targets_m)
     {
         BCLIBCFFI_Error err;
         BCLIBCFFI_ZeroPointResult zp;
         std::memset(&zp, 0, sizeof zp);
-        int32_t rc = BCLIBCFFI_find_zero_point_lofted_shot(&shot, t * kFt, 1, &zp, &err);
+        int32_t rc = sc::find_zero_point_lofted_shot(&shot, t * kFt, 1, &zp, &err);
         double miss = (rc == BCLIBCFFI_OK) ? miss_at(shot, zp.angle_rad, t * kFt) : 1e9;
         if (rc != BCLIBCFFI_OK || std::fabs(miss) >= kMissTolFt)
             std::fprintf(stderr, "  lofted zero point at %.0f m: rc %d, angle %.9f rad, miss %.5f ft\n", t, (int)rc,
@@ -120,7 +120,7 @@ static void test_lofted_zero_hits()
         CHECK(rc == BCLIBCFFI_OK && std::fabs(miss) < kMissTolFt);
 
         double angle = 0.0;
-        rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, t * kFt, 1, &angle, &err);
+        rc = sc::find_zero_angle_lofted_shot(&shot, t * kFt, 1, &angle, &err);
         miss = (rc == BCLIBCFFI_OK) ? miss_at(shot, angle, t * kFt) : 1e9;
         if (rc != BCLIBCFFI_OK || std::fabs(miss) >= kMissTolFt)
             std::fprintf(stderr, "  lofted zero angle at %.0f m: rc %d, angle %.9f rad, miss %.5f ft\n", t, (int)rc, angle,
@@ -143,10 +143,10 @@ static void test_issue_204_points()
         const double look = std::atan2(p[1], p[0]);
         const double dist_ft = std::hypot(p[0], p[1]) * kFt;
         // 10 g = 154.324 gr; 7.62 cm = 3.0 in; 3 cm = 1.1811 in.
-        const BCLIBCFFI_Shot shot = make_shot(0.22, 154.3236, 3.0, 1.1811, 800.0 * kFt, 0.0, look, 5.0);
+        const sc::Shot shot = make_shot(0.22, 154.3236, 3.0, 1.1811, 800.0 * kFt, 0.0, look, 5.0);
         BCLIBCFFI_Error err;
         double angle = 0.0;
-        const int32_t rc = BCLIBCFFI_find_zero_angle_shot(&shot, dist_ft, &angle, &err);
+        const int32_t rc = sc::find_zero_angle_shot(&shot, dist_ft, &angle, &err);
         const double miss = (rc == BCLIBCFFI_OK) ? miss_at(shot, angle, dist_ft) : 1e9;
         if (rc != BCLIBCFFI_OK || std::fabs(miss) >= kMissTolFt)
             std::fprintf(stderr, "  issue 204 (%.3f, %.3f): rc %d (%s), angle %.9f rad, miss %.5f ft\n", p[0], p[1], (int)rc,
@@ -158,10 +158,10 @@ static void test_issue_204_points()
 // (c) the flat zero of a rifle bullet at 300 m: G7 0.31, 168 gr, 2750 fps, 1.5 in sight.
 static void test_flat_zero_300m()
 {
-    const BCLIBCFFI_Shot shot = make_shot(0.31, 168.0, 0.308, 1.2, 2750.0, 1.5 / 12.0, 0.0, 1.0);
+    const sc::Shot shot = make_shot(0.31, 168.0, 0.308, 1.2, 2750.0, 1.5 / 12.0, 0.0, 1.0);
     BCLIBCFFI_Error err;
     double angle = 0.0;
-    const int32_t rc = BCLIBCFFI_find_zero_angle_shot(&shot, 300.0 * kFt, &angle, &err);
+    const int32_t rc = sc::find_zero_angle_shot(&shot, 300.0 * kFt, &angle, &err);
     CHECK(rc == BCLIBCFFI_OK);
     if (std::fabs(angle - 0.002502) >= 1e-4)
         std::fprintf(stderr, "  flat zero at 300 m: %.9f rad, expected 0.002502 +- 1e-4\n", angle);

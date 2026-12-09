@@ -14,7 +14,7 @@
 // elevations (1e-7 rad: the libm of the platforms differs in the last digits) and still hit.
 // `--print-guard` prints the recorded values.
 
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -60,14 +60,14 @@ static const BCLIBCFFI_Wind kTail[] = {wind(5.0, 180.0, 3000.0)};
 static const BCLIBCFFI_Wind kCross[] = {wind(5.0, 90.0, 3000.0)};
 
 // The shot of the report: G7 bc 0.31, 175 gr, 0.308 in, 800 m/s, sight height 0.05 m, twist 11, look 0.
-static BCLIBCFFI_Shot make_shot(int32_t method, const BCLIBCFFI_Wind *winds, int n_winds, double cant_deg)
+static sc::Shot make_shot(int32_t method, const BCLIBCFFI_Wind *winds, int n_winds, double cant_deg)
 {
     for (int i = 0; i < kG7Size; ++i)
     {
         g_mach[i] = kG7[i].mach;
         g_cd[i] = kG7[i].cd;
     }
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.31;
     s.weight_grain = 175.0;
@@ -107,28 +107,28 @@ static bool is_adaptive(int32_t m) { return m >= BCLIBCFFI_INTEGRATION_CASH_KARP
 
 static const double kTol = 1e-6; // adaptive tolerances
 
-static int32_t zero_angle(const BCLIBCFFI_Shot &shot, double d_m, int lofted, double *angle, BCLIBCFFI_Error *err)
+static int32_t zero_angle(const sc::Shot &shot, double d_m, int lofted, double *angle, BCLIBCFFI_Error *err)
 {
     std::memset(err, 0, sizeof *err);
     if (is_adaptive(shot.method))
     {
-        BCLIBCFFI_StepStats st{0, 0};
-        return BCLIBCFFI_find_zero_angle_lofted_adaptive_shot(&shot, shot.method, kTol, kTol, d_m * kFt, lofted, angle, &st, err);
+        sc::StepStats st{0, 0};
+        return sc::find_zero_angle_lofted_adaptive_shot(&shot, shot.method, kTol, kTol, d_m * kFt, lofted, angle, &st, err);
     }
-    return BCLIBCFFI_find_zero_angle_lofted_shot(&shot, d_m * kFt, lofted, angle, err);
+    return sc::find_zero_angle_lofted_shot(&shot, d_m * kFt, lofted, angle, err);
 }
 
-static int32_t zero_point(const BCLIBCFFI_Shot &shot, double d_m, int lofted, BCLIBCFFI_ZeroPointResult *out,
+static int32_t zero_point(const sc::Shot &shot, double d_m, int lofted, BCLIBCFFI_ZeroPointResult *out,
                           BCLIBCFFI_Error *err)
 {
     std::memset(err, 0, sizeof *err);
     std::memset(out, 0, sizeof *out);
     if (is_adaptive(shot.method))
     {
-        BCLIBCFFI_StepStats st{0, 0};
-        return BCLIBCFFI_find_zero_point_lofted_adaptive_shot(&shot, shot.method, kTol, kTol, d_m * kFt, lofted, out, &st, err);
+        sc::StepStats st{0, 0};
+        return sc::find_zero_point_lofted_adaptive_shot(&shot, shot.method, kTol, kTol, d_m * kFt, lofted, out, &st, err);
     }
-    return BCLIBCFFI_find_zero_point_lofted_shot(&shot, d_m * kFt, lofted, out, err);
+    return sc::find_zero_point_lofted_shot(&shot, d_m * kFt, lofted, out, err);
 }
 
 // The jump: ZeroFindingError "No continuous lofted zero", with the evidence in the error.
@@ -136,7 +136,7 @@ static void test_false_root()
 {
     for (int i = 0; i < 6; ++i)
     {
-        const BCLIBCFFI_Shot shot = make_shot(kMethods[i], kTail, 1, 0.0);
+        const sc::Shot shot = make_shot(kMethods[i], kTail, 1, 0.0);
         BCLIBCFFI_Error err;
         double angle = 0.0;
         int32_t rc = zero_angle(shot, 100.0, 1, &angle, &err);
@@ -169,7 +169,7 @@ static void test_low_zero_unchanged()
 {
     for (int i = 0; i < 6; ++i)
     {
-        const BCLIBCFFI_Shot shot = make_shot(kMethods[i], kTail, 1, 0.0);
+        const sc::Shot shot = make_shot(kMethods[i], kTail, 1, 0.0);
         BCLIBCFFI_Error err;
         double angle = 0.0;
         const int32_t rc = zero_angle(shot, 100.0, 0, &angle, &err);
@@ -198,7 +198,7 @@ struct GuardRow
 
 #include "false_root_guard.inc"
 
-static BCLIBCFFI_Shot legit_shot(int32_t method, const Legit &c)
+static sc::Shot legit_shot(int32_t method, const Legit &c)
 {
     const BCLIBCFFI_Wind *w = c.wind == 1 ? kTail : c.wind == 2 ? kCross : nullptr;
     return make_shot(method, w, w ? 1 : 0, c.cant_deg);
@@ -214,7 +214,7 @@ static void print_guard()
     for (int i = 0; i < 6; ++i)
         for (size_t k = 0; k < sizeof kLegit / sizeof kLegit[0]; ++k)
         {
-            const BCLIBCFFI_Shot shot = legit_shot(kMethods[i], kLegit[k]);
+            const sc::Shot shot = legit_shot(kMethods[i], kLegit[k]);
             BCLIBCFFI_Error err;
             double angle = 0.0;
             const int32_t rc = zero_angle(shot, kLegit[k].d_m, 1, &angle, &err);
@@ -227,7 +227,7 @@ static void print_guard()
 }
 
 // The error of a shot fired at the angle, at the target (height above the line of sight less the range error).
-static double error_at(BCLIBCFFI_Shot shot, double angle, double d_m)
+static double error_at(sc::Shot shot, double angle, double d_m)
 {
     // A lofted flight of a minute: lift the limits that end a shot short (the zero search does the same).
     shot.config.cMinimumVelocity = 0.0;
@@ -240,11 +240,11 @@ static double error_at(BCLIBCFFI_Shot shot, double angle, double d_m)
     int32_t rc;
     if (is_adaptive(shot.method))
     {
-        BCLIBCFFI_StepStats st{0, 0};
-        rc = BCLIBCFFI_error_at_distance_adaptive_shot(&shot, shot.method, kTol, kTol, angle, tx, ty, &f, nullptr, &st, &err);
+        sc::StepStats st{0, 0};
+        rc = sc::error_at_distance_adaptive_shot(&shot, shot.method, kTol, kTol, angle, tx, ty, &f, nullptr, &st, &err);
     }
     else
-        rc = BCLIBCFFI_error_at_distance_shot(&shot, angle, tx, ty, &f, nullptr, &err);
+        rc = sc::error_at_distance_shot(&shot, angle, tx, ty, &f, nullptr, &err);
     return rc == BCLIBCFFI_OK ? f : 1e9;
 }
 
@@ -253,7 +253,7 @@ static void test_real_roots_unchanged()
     for (const GuardRow &g : kGuard)
     {
         const Legit &c = kLegit[g.case_index];
-        const BCLIBCFFI_Shot shot = legit_shot(kMethods[g.method], c);
+        const sc::Shot shot = legit_shot(kMethods[g.method], c);
         BCLIBCFFI_Error err;
         double angle = 0.0;
         const int32_t rc = zero_angle(shot, c.d_m, 1, &angle, &err);

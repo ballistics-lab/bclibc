@@ -8,7 +8,7 @@
 //
 // Through the flat C ABI only.
 
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -47,9 +47,9 @@ static const Limits kLimits[] = {
     {"alt -1500, drop 0", -1500.0, 0.0},
 };
 
-static BCLIBCFFI_Shot make_shot(int32_t method, double sight_height_ft, const Limits &lim, double min_velocity)
+static sc::Shot make_shot(int32_t method, double sight_height_ft, const Limits &lim, double min_velocity)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.243;
     s.weight_grain = 175.0;
@@ -94,14 +94,14 @@ static void test_zero_matrix()
                     BCLIBCFFI_Error err;
                     double ref = 0.0;
                     {
-                        const BCLIBCFFI_Shot s = make_shot(method, sight, kLimits[0], min_velocity);
-                        CHECK(BCLIBCFFI_find_zero_angle_shot(&s, d, &ref, &err) == BCLIBCFFI_OK);
+                        const sc::Shot s = make_shot(method, sight, kLimits[0], min_velocity);
+                        CHECK(sc::find_zero_angle_shot(&s, d, &ref, &err) == BCLIBCFFI_OK);
                     }
                     for (size_t i = 1; i < sizeof kLimits / sizeof kLimits[0]; ++i)
                     {
-                        const BCLIBCFFI_Shot s = make_shot(method, sight, kLimits[i], min_velocity);
+                        const sc::Shot s = make_shot(method, sight, kLimits[i], min_velocity);
                         double angle = 0.0;
-                        const int32_t rc = BCLIBCFFI_find_zero_angle_shot(&s, d, &angle, &err);
+                        const int32_t rc = sc::find_zero_angle_shot(&s, d, &angle, &err);
                         if (rc != BCLIBCFFI_OK)
                             std::fprintf(stderr, "  method %d, sight %.3f ft, %.0f yd, limits '%s', min v %.0f: %s\n", method,
                                          sight, yd, kLimits[i].name, min_velocity, err.message);
@@ -119,16 +119,16 @@ static void test_zero_point_and_newton()
     BCLIBCFFI_Error err;
     for (int32_t method : {BCLIBCFFI_INTEGRATION_RK4, BCLIBCFFI_INTEGRATION_TSITOURAS})
     {
-        const BCLIBCFFI_Shot def = make_shot(method, 2.0 / 12.0, kLimits[0], 50.0);
-        const BCLIBCFFI_Shot tight = make_shot(method, 2.0 / 12.0, kLimits[1], 50.0);
+        const sc::Shot def = make_shot(method, 2.0 / 12.0, kLimits[0], 50.0);
+        const sc::Shot tight = make_shot(method, 2.0 / 12.0, kLimits[1], 50.0);
         double ref = 0.0, angle = 0.0;
         BCLIBCFFI_ZeroPointResult zp;
-        CHECK(BCLIBCFFI_find_zero_angle_shot(&def, d, &ref, &err) == BCLIBCFFI_OK);
-        CHECK(BCLIBCFFI_find_zero_point_shot(&tight, d, &zp, &err) == BCLIBCFFI_OK);
+        CHECK(sc::find_zero_angle_shot(&def, d, &ref, &err) == BCLIBCFFI_OK);
+        CHECK(sc::find_zero_point_shot(&tight, d, &zp, &err) == BCLIBCFFI_OK);
         CHECK(std::fabs(zp.angle_rad - ref) < 1e-6);
-        CHECK(BCLIBCFFI_find_zero_angle_newton_shot(&tight, d, &angle, &err) == BCLIBCFFI_OK);
+        CHECK(sc::find_zero_angle_newton_shot(&tight, d, &angle, &err) == BCLIBCFFI_OK);
         CHECK(std::fabs(angle - ref) < 1e-6);
-        CHECK(BCLIBCFFI_find_zero_angle_lofted_shot(&tight, d, 0, &angle, &err) == BCLIBCFFI_OK);
+        CHECK(sc::find_zero_angle_lofted_shot(&tight, d, 0, &angle, &err) == BCLIBCFFI_OK);
         CHECK(std::fabs(angle - ref) < 1e-6);
     }
 }
@@ -143,11 +143,11 @@ static void test_long_range_altitude_limit()
     const Limits wide = {"alt -1e9", -1e9, -10000.0};
     for (int32_t method : {BCLIBCFFI_INTEGRATION_RK4, BCLIBCFFI_INTEGRATION_TSITOURAS})
     {
-        const BCLIBCFFI_Shot ref_shot = make_shot(method, 0.15, wide, 50.0);
-        const BCLIBCFFI_Shot shot = make_shot(method, 0.15, kLimits[0], 50.0);
+        const sc::Shot ref_shot = make_shot(method, 0.15, wide, 50.0);
+        const sc::Shot shot = make_shot(method, 0.15, kLimits[0], 50.0);
         double ref = 0.0, angle = 0.0;
-        CHECK(BCLIBCFFI_find_zero_angle_shot(&ref_shot, d, &ref, &err) == BCLIBCFFI_OK);
-        CHECK(BCLIBCFFI_find_zero_angle_shot(&shot, d, &angle, &err) == BCLIBCFFI_OK);
+        CHECK(sc::find_zero_angle_shot(&ref_shot, d, &ref, &err) == BCLIBCFFI_OK);
+        CHECK(sc::find_zero_angle_shot(&shot, d, &angle, &err) == BCLIBCFFI_OK);
         CHECK(std::fabs(angle - ref) < 1e-6);
     }
 }
@@ -158,19 +158,19 @@ static void test_limits_are_restored_for_the_caller()
     // (Each ABI call builds its own engine, so this is about one call not leaking into the next: the same shot with
     // tight limits, integrated, ends at the muzzle level.)
     BCLIBCFFI_Error err;
-    const BCLIBCFFI_Shot tight = make_shot(BCLIBCFFI_INTEGRATION_RK4, 0.0, kLimits[1], 50.0);
+    const sc::Shot tight = make_shot(BCLIBCFFI_INTEGRATION_RK4, 0.0, kLimits[1], 50.0);
     double angle = 0.0;
-    CHECK(BCLIBCFFI_find_zero_angle_shot(&tight, 600.0, &angle, &err) == BCLIBCFFI_OK);
-    BCLIBCFFI_Shot fired = tight;
+    CHECK(sc::find_zero_angle_shot(&tight, 600.0, &angle, &err) == BCLIBCFFI_OK);
+    sc::Shot fired = tight;
     fired.barrel_elevation_rad = angle;
-    BCLIBCFFI_TrajectoryRequest req{3000.0 * 3.0, 100.0, 0.0, 0};
+    sc::TrajectoryRequest req{3000.0 * 3.0, 100.0, 0.0, 0};
     BCLIBCFFI_TrajectoryData *recs = nullptr;
     int32_t n = 0, reason = 0;
-    CHECK(BCLIBCFFI_integrate_shot(&fired, &req, &recs, &n, &reason, &err) == BCLIBCFFI_OK);
+    CHECK(sc::integrate_shot(&fired, &req, &recs, &n, &reason, &err) == BCLIBCFFI_OK);
     // cMaximumDrop = 0 and cMinimumAltitude = 0: the shot ends when it comes back down through the muzzle level.
     CHECK(reason == BCLIBCFFI_TERM_MAXIMUM_DROP_REACHED || reason == BCLIBCFFI_TERM_MINIMUM_ALTITUDE_REACHED);
     CHECK(n > 0 && recs[n - 1].distance_ft < 3000.0 * 3.0);
-    BCLIBCFFI_free_trajectory(recs);
+    sc::free_trajectory(recs);
 }
 
 int main()

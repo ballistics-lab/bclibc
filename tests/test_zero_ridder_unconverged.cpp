@@ -6,7 +6,7 @@
 // The Python reference raises ZeroFindingError "Ridder's method failed to converge." there. The search must now fail
 // (BCLIBCFFI_ERR_ZERO_FINDING); and with the default 40 iterations the same searches converge and hit to 1e-3 ft.
 
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -50,10 +50,10 @@ static const double kVelocitiesMps[] = {300.0, 800.0};
 static const double kTargetsM[] = {0.05, 0.1, 0.2, 0.4, 0.6, 0.9};
 static const double kLooksDeg[] = {0.0, 10.0, -10.0};
 
-static BCLIBCFFI_Shot make_shot(int32_t method, const Table &t, double sight_m, double velocity_mps, double look_deg,
+static sc::Shot make_shot(int32_t method, const Table &t, double sight_m, double velocity_mps, double look_deg,
                                 double cant_deg = 0.0, double step_multiplier = 1.0)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = t.bc;
     s.weight_grain = 175.0;
@@ -84,13 +84,13 @@ static BCLIBCFFI_Shot make_shot(int32_t method, const Table &t, double sight_m, 
 }
 
 // The miss of a shot fired at angle_rad: its height above the line of sight where it reaches the target.
-static double abi_miss(const BCLIBCFFI_Shot &shot, double angle_rad, double distance_ft)
+static double abi_miss(const sc::Shot &shot, double angle_rad, double distance_ft)
 {
     BCLIBCFFI_Error err;
     double miss = 1e9;
     const double tx = distance_ft * std::cos(shot.look_angle_rad);
     const double ty = distance_ft * std::sin(shot.look_angle_rad);
-    if (BCLIBCFFI_error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
+    if (sc::error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
         std::fprintf(stderr, "  error_at_distance failed: %s\n", err.message);
     return miss;
 }
@@ -101,7 +101,7 @@ static double abi_miss(const BCLIBCFFI_Shot &shot, double angle_rad, double dist
 // 5 cm sight, cStepMultiplier 1); the 100 m and 600 m targets with 5 iterations must fail as well.
 static void test_lofted_zero_unconverged_fails()
 {
-    BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, kTables[0], 0.05, 800.0, 0.0);
+    sc::Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, kTables[0], 0.05, 800.0, 0.0);
     shot.config.cMinimumVelocity = 0.0;
     const double targets_m[] = {100.0, 200.0, 300.0, 500.0, 600.0, 650.0, 750.0, 850.0};
     int failed_searches = 0;
@@ -114,12 +114,12 @@ static void test_lofted_zero_unconverged_fails()
         // Default iterations: converges and hits.
         shot.config.cMaxIterations = 40;
         std::memset(&zp, 0, sizeof zp);
-        int32_t rc = BCLIBCFFI_find_zero_point_lofted_shot(&shot, t * kFt, 1, &zp, &err);
+        int32_t rc = sc::find_zero_point_lofted_shot(&shot, t * kFt, 1, &zp, &err);
         double miss = (rc == BCLIBCFFI_OK) ? abi_miss(shot, zp.angle_rad, t * kFt) : 1e9;
         if (rc != BCLIBCFFI_OK || std::fabs(miss) >= kMissTolFt)
             std::fprintf(stderr, "  40 iterations, point at %.0f m: rc %d, miss %.5f ft\n", t, (int)rc, miss);
         CHECK(rc == BCLIBCFFI_OK && std::fabs(miss) < kMissTolFt);
-        rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, t * kFt, 1, &angle, &err);
+        rc = sc::find_zero_angle_lofted_shot(&shot, t * kFt, 1, &angle, &err);
         miss = (rc == BCLIBCFFI_OK) ? abi_miss(shot, angle, t * kFt) : 1e9;
         if (rc != BCLIBCFFI_OK || std::fabs(miss) >= kMissTolFt)
             std::fprintf(stderr, "  40 iterations, angle at %.0f m: rc %d, miss %.5f ft\n", t, (int)rc, miss);
@@ -130,7 +130,7 @@ static void test_lofted_zero_unconverged_fails()
         {
             shot.config.cMaxIterations = n;
             std::memset(&zp, 0, sizeof zp);
-            rc = BCLIBCFFI_find_zero_point_lofted_shot(&shot, t * kFt, 1, &zp, &err);
+            rc = sc::find_zero_point_lofted_shot(&shot, t * kFt, 1, &zp, &err);
             if (rc == BCLIBCFFI_ERR_ZERO_FINDING)
                 ++failed_searches;
             else
@@ -141,7 +141,7 @@ static void test_lofted_zero_unconverged_fails()
                                  (int)rc, zp.angle_rad, miss);
                 CHECK(rc == BCLIBCFFI_OK && std::fabs(miss) < kMissTolFt);
             }
-            rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, t * kFt, 1, &angle, &err);
+            rc = sc::find_zero_angle_lofted_shot(&shot, t * kFt, 1, &angle, &err);
             if (rc != BCLIBCFFI_ERR_ZERO_FINDING)
             {
                 miss = (rc == BCLIBCFFI_OK) ? abi_miss(shot, angle, t * kFt) : 1e9;
@@ -156,9 +156,9 @@ static void test_lofted_zero_unconverged_fails()
         if (t == 100.0 || t == 600.0)
         {
             shot.config.cMaxIterations = 5;
-            rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, t * kFt, 1, &angle, &err);
+            rc = sc::find_zero_angle_lofted_shot(&shot, t * kFt, 1, &angle, &err);
             CHECK(rc == BCLIBCFFI_ERR_ZERO_FINDING);
-            rc = BCLIBCFFI_find_zero_point_lofted_shot(&shot, t * kFt, 1, &zp, &err);
+            rc = sc::find_zero_point_lofted_shot(&shot, t * kFt, 1, &zp, &err);
             CHECK(rc == BCLIBCFFI_ERR_ZERO_FINDING);
         }
     }

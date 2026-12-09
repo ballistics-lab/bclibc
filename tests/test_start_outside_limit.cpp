@@ -12,7 +12,7 @@
 // adaptive ones) with a RANGE request, which is what the exts engines issue.
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -34,9 +34,9 @@ static int failures = 0;
 static const double kMachG7[] = {0.0, 0.8, 1.2, 3.0};
 static const double kCdG7[] = {0.12, 0.13, 0.38, 0.30};
 
-static BCLIBCFFI_Shot make_shot(int32_t method, double sight_ft, double elevation_deg)
+static sc::Shot make_shot(int32_t method, double sight_ft, double elevation_deg)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.243;
     s.weight_grain = 175.0;
@@ -73,25 +73,25 @@ struct Row
 
 // Fires the shot with a 100 yd RANGE request to 300 yd and compares the rows with the expected ones.
 // step_tol: absolute tolerance of the time of the terminal row (an adaptive step is not a number the reference fixes).
-static void expect_rows(const char *what, const BCLIBCFFI_Shot &shot, bool adaptive, const Row *want, int n_want,
+static void expect_rows(const char *what, const sc::Shot &shot, bool adaptive, const Row *want, int n_want,
                         int32_t want_reason, double time_tol)
 {
-    BCLIBCFFI_TrajectoryRequest req;
+    sc::TrajectoryRequest req;
     std::memset(&req, 0, sizeof req);
     req.range_limit_ft = 900.0;
     req.range_step_ft = 300.0;
     req.filter_flags = BCLIBCFFI_TRAJ_FLAG_RANGE;
     BCLIBCFFI_TrajectoryData *rows = nullptr;
     int32_t n = 0, reason = -1, n_dense = 0;
-    BCLIBCFFI_DenseStep *dense = nullptr;
+    sc::DenseStep *dense = nullptr;
     BCLIBCFFI_Error err;
     std::memset(&err, 0, sizeof err);
     int32_t rc;
     if (adaptive)
-        rc = BCLIBCFFI_integrate_adaptive_shot(&shot, shot.method, 1e-8, 1e-8, &req, 0, &rows, &n, &dense, &n_dense,
+        rc = sc::integrate_adaptive_shot(&shot, shot.method, 1e-8, 1e-8, &req, 0, &rows, &n, &dense, &n_dense,
                                                &reason, nullptr, &err);
     else
-        rc = BCLIBCFFI_integrate_dense_shot(&shot, &req, 0, &rows, &n, &dense, &n_dense, &reason, &err);
+        rc = sc::integrate_dense_shot(&shot, &req, 0, &rows, &n, &dense, &n_dense, &reason, &err);
     if (rc != BCLIBCFFI_OK)
     {
         std::fprintf(stderr, "  %s: rc %d: %s\n", what, (int)rc, err.message);
@@ -110,8 +110,8 @@ static void expect_rows(const char *what, const BCLIBCFFI_Shot &shot, bool adapt
         std::fprintf(stderr, "\n");
     }
     CHECK(ok);
-    BCLIBCFFI_free_trajectory(rows);
-    BCLIBCFFI_free_base_trajectory(dense);
+    sc::free_trajectory(rows);
+    sc::free_base_trajectory(dense);
 }
 
 struct Method
@@ -129,12 +129,12 @@ static const Method kMethods[] = {
     {"dormand_prince", BCLIBCFFI_INTEGRATION_DORMAND_PRINCE, true, 0.0},
 };
 
-static void test_start_outside(const char *limit, double sight_ft, double elevation_deg, void (*set)(BCLIBCFFI_Shot &),
+static void test_start_outside(const char *limit, double sight_ft, double elevation_deg, void (*set)(sc::Shot &),
                                int32_t reason)
 {
     for (const Method &m : kMethods)
     {
-        BCLIBCFFI_Shot s = make_shot(m.id, sight_ft, elevation_deg);
+        sc::Shot s = make_shot(m.id, sight_ft, elevation_deg);
         set(s);
         char what[96];
         std::snprintf(what, sizeof what, "%s on %s", limit, m.name);
@@ -146,11 +146,11 @@ static void test_start_outside(const char *limit, double sight_ft, double elevat
 }
 
 // Minimum velocity above the muzzle velocity: the shot starts below the limit.
-static void min_velocity(BCLIBCFFI_Shot &s) { s.config.cMinimumVelocity = 6000.0; }
+static void min_velocity(sc::Shot &s) { s.config.cMinimumVelocity = 6000.0; }
 // Minimum altitude of 0 with the bore 0.2 ft above the sight line start (the bullet starts at -0.2 ft, falling).
-static void min_altitude(BCLIBCFFI_Shot &s) { s.config.cMinimumAltitude = 0.0; }
+static void min_altitude(sc::Shot &s) { s.config.cMinimumAltitude = 0.0; }
 // Maximum drop of 0: the limit is the start height itself (the shot is not outside it, it falls through it).
-static void max_drop(BCLIBCFFI_Shot &s) { s.config.cMaximumDrop = 0.0; }
+static void max_drop(sc::Shot &s) { s.config.cMaximumDrop = 0.0; }
 
 int main()
 {

@@ -7,7 +7,7 @@
 // asks for a target nearer than the lofted range of the shot (5 m), on all six engines, through the lofted angle and point entry
 // points (fixed-step for RK4, Euler and Velocity Verlet, adaptive for Cash-Karp, Dormand-Prince and Tsitouras).
 
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -40,7 +40,7 @@ static const int kG7Size = static_cast<int>(sizeof kG7 / sizeof kG7[0]);
 static double g_mach[sizeof kG7 / sizeof kG7[0]];
 static double g_cd[sizeof kG7 / sizeof kG7[0]];
 
-static BCLIBCFFI_Shot make_shot(double bc, double weight_gr, double diameter_in, double length_in, double mv_fps,
+static sc::Shot make_shot(double bc, double weight_gr, double diameter_in, double length_in, double mv_fps,
                                 double sight_ft, double look_rad, double step_multiplier)
 {
     for (int i = 0; i < kG7Size; ++i)
@@ -48,7 +48,7 @@ static BCLIBCFFI_Shot make_shot(double bc, double weight_gr, double diameter_in,
         g_mach[i] = kG7[i].mach;
         g_cd[i] = kG7[i].cd;
     }
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = bc;
     s.weight_grain = weight_gr;
@@ -80,13 +80,13 @@ static BCLIBCFFI_Shot make_shot(double bc, double weight_gr, double diameter_in,
 }
 
 // The miss of a shot fired at angle_rad: its height above the line of sight where it reaches the target.
-static double miss_at(const BCLIBCFFI_Shot &shot, double angle_rad, double distance_ft)
+static double miss_at(const sc::Shot &shot, double angle_rad, double distance_ft)
 {
     BCLIBCFFI_Error err;
     double miss = 1e9;
     const double tx = distance_ft * std::cos(shot.look_angle_rad);
     const double ty = distance_ft * std::sin(shot.look_angle_rad);
-    if (BCLIBCFFI_error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
+    if (sc::error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
         std::fprintf(stderr, "  error_at_distance failed: %s\n", err.message);
     return miss;
 }
@@ -118,29 +118,29 @@ static void test_unreachable_lofted_zero()
 {
     for (int i = 0; i < 6; ++i)
     {
-        BCLIBCFFI_Shot shot = make_shot(0.243, 175.0, 0.308, 1.26, 800.0 * kFt, 0.05 * kFt, 0.0, 1.0);
+        sc::Shot shot = make_shot(0.243, 175.0, 0.308, 1.26, 800.0 * kFt, 0.05 * kFt, 0.0, 1.0);
         shot.method = kMethods[i];
         const double distance_ft = 5.0 * kFt;
         BCLIBCFFI_Error err;
-        BCLIBCFFI_StepStats st{0, 0};
+        sc::StepStats st{0, 0};
         double angle = 0.0;
         BCLIBCFFI_ZeroPointResult zp;
         std::memset(&zp, 0, sizeof zp);
         std::memset(&err, 0, sizeof err);
         int32_t rc;
         if (is_adaptive(kMethods[i]))
-            rc = BCLIBCFFI_find_zero_angle_lofted_adaptive_shot(&shot, kMethods[i], 1e-8, 1e-8, distance_ft, 1, &angle, &st,
+            rc = sc::find_zero_angle_lofted_adaptive_shot(&shot, kMethods[i], 1e-8, 1e-8, distance_ft, 1, &angle, &st,
                                                                 &err);
         else
-            rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, distance_ft, 1, &angle, &err);
+            rc = sc::find_zero_angle_lofted_shot(&shot, distance_ft, 1, &angle, &err);
         check_error("lofted angle", kNames[i], rc, err);
 
         std::memset(&err, 0, sizeof err);
         if (is_adaptive(kMethods[i]))
-            rc = BCLIBCFFI_find_zero_point_lofted_adaptive_shot(&shot, kMethods[i], 1e-8, 1e-8, distance_ft, 1, &zp, &st,
+            rc = sc::find_zero_point_lofted_adaptive_shot(&shot, kMethods[i], 1e-8, 1e-8, distance_ft, 1, &zp, &st,
                                                                 &err);
         else
-            rc = BCLIBCFFI_find_zero_point_lofted_shot(&shot, distance_ft, 1, &zp, &err);
+            rc = sc::find_zero_point_lofted_shot(&shot, distance_ft, 1, &zp, &err);
         check_error("lofted point", kNames[i], rc, err);
     }
 }

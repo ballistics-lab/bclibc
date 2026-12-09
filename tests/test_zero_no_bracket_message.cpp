@@ -13,7 +13,7 @@
 // is checked on the error payload itself. The payload checks also pin down that copying and moving an error keep its text.
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -58,10 +58,10 @@ static const double kVelocitiesMps[] = {300.0, 800.0};
 static const double kTargetsM[] = {0.05, 0.1, 0.2, 0.4, 0.6, 0.9};
 static const double kLooksDeg[] = {0.0, 10.0, -10.0};
 
-static BCLIBCFFI_Shot make_shot(int32_t method, const Table &t, double sight_m, double velocity_mps, double look_deg,
+static sc::Shot make_shot(int32_t method, const Table &t, double sight_m, double velocity_mps, double look_deg,
                                 double cant_deg = 0.0, double step_multiplier = 1.0)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = t.bc;
     s.weight_grain = 175.0;
@@ -118,11 +118,11 @@ static void check_abi_messages()
     const Table &t = kTables[0];
     for (const Case &c : kCases)
     {
-        const BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, t, c.sight_m, c.velocity_mps, c.look_deg);
+        const sc::Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, t, c.sight_m, c.velocity_mps, c.look_deg);
         BCLIBCFFI_Error err;
         std::memset(&err, 0, sizeof err);
         double angle = 0.0;
-        const int32_t rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, c.target_m * kFt, 1, &angle, &err);
+        const int32_t rc = sc::find_zero_angle_lofted_shot(&shot, c.target_m * kFt, 1, &angle, &err);
         CHECK(rc == BCLIBCFFI_ERR_ZERO_FINDING);
         const bool same = std::strcmp(err.message, c.python_message) == 0;
         if (!same)

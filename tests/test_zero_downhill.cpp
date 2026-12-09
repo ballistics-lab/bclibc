@@ -15,7 +15,7 @@
 // depend on the defect did not change (recorded values, zero_downhill_guard.inc, `--print-guard`).
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -64,10 +64,10 @@ static const double kVelocitiesMps[] = {300.0, 800.0};
 static const double kTargetsM[] = {0.5, 0.9, 2.0, 5.0, 10.0, 50.0, 300.0};
 static const double kDownhillDeg[] = {-5.0, -10.0, -20.0, -30.0, -45.0};
 
-static BCLIBCFFI_Shot make_shot(int32_t method, const Table &t, double sight_m, double velocity_mps, double look_deg,
+static sc::Shot make_shot(int32_t method, const Table &t, double sight_m, double velocity_mps, double look_deg,
                                 double cant_deg = 0.0, double step_multiplier = 1.0)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = t.bc;
     s.weight_grain = 175.0;
@@ -98,13 +98,13 @@ static BCLIBCFFI_Shot make_shot(int32_t method, const Table &t, double sight_m, 
 }
 
 // The miss of a shot fired at angle_rad: its height above the line of sight where it reaches the target.
-static double abi_miss(const BCLIBCFFI_Shot &shot, double angle_rad, double distance_ft)
+static double abi_miss(const sc::Shot &shot, double angle_rad, double distance_ft)
 {
     BCLIBCFFI_Error err;
     double miss = 1e9;
     const double tx = distance_ft * std::cos(shot.look_angle_rad);
     const double ty = distance_ft * std::sin(shot.look_angle_rad);
-    if (BCLIBCFFI_error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
+    if (sc::error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
         std::fprintf(stderr, "  error_at_distance failed: %s\n", err.message);
     return miss;
 }
@@ -201,35 +201,35 @@ static void test_abi_downhill_zero()
                                 continue;
                             if (sight == 0.5 && v == 300.0) // the 0.5 m sight at 800 m/s covers it
                                 continue;
-                            const BCLIBCFFI_Shot shot = make_shot(method, t, sight, v, look);
+                            const sc::Shot shot = make_shot(method, t, sight, v, look);
                             const double d = target * kFt;
                             BCLIBCFFI_Error err;
                             double angle = 0.0;
                             int32_t rc;
 
-                            rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, d, 0, &angle, &err);
+                            rc = sc::find_zero_angle_lofted_shot(&shot, d, 0, &angle, &err);
                             CHECK_ZERO("find_zero_angle_lofted_shot", rc, angle, shot, d);
 
                             BCLIBCFFI_ZeroPointResult zp;
                             std::memset(&zp, 0, sizeof zp);
-                            rc = BCLIBCFFI_find_zero_point_lofted_shot(&shot, d, 0, &zp, &err);
+                            rc = sc::find_zero_point_lofted_shot(&shot, d, 0, &zp, &err);
                             CHECK_ZERO("find_zero_point_lofted_shot", rc, zp.angle_rad, shot, d);
 
                             // The Newton-first entry points already worked; they must keep working.
-                            rc = BCLIBCFFI_find_zero_angle_shot(&shot, d, &angle, &err);
+                            rc = sc::find_zero_angle_shot(&shot, d, &angle, &err);
                             CHECK_ZERO("find_zero_angle_shot", rc, angle, shot, d);
-                            rc = BCLIBCFFI_find_zero_point_shot(&shot, d, &zp, &err);
+                            rc = sc::find_zero_point_shot(&shot, d, &zp, &err);
                             CHECK_ZERO("find_zero_point_shot", rc, zp.angle_rad, shot, d);
 
                             // The adaptive entry points take a method of their own (the grid is cut: they are slow).
                             if (method != BCLIBCFFI_INTEGRATION_RK4 || v != 800.0 || &t != &kTables[0])
                                 continue;
-                            BCLIBCFFI_StepStats stats;
+                            sc::StepStats stats;
                             std::memset(&stats, 0, sizeof stats);
-                            rc = BCLIBCFFI_find_zero_angle_lofted_adaptive_shot(
+                            rc = sc::find_zero_angle_lofted_adaptive_shot(
                                 &shot, BCLIBCFFI_INTEGRATION_DORMAND_PRINCE, 1e-8, 1e-8, d, 0, &angle, &stats, &err);
                             CHECK_ZERO("find_zero_angle_lofted_adaptive_shot", rc, angle, shot, d);
-                            rc = BCLIBCFFI_find_zero_point_lofted_adaptive_shot(
+                            rc = sc::find_zero_point_lofted_adaptive_shot(
                                 &shot, BCLIBCFFI_INTEGRATION_TSITOURAS, 1e-8, 1e-8, d, 0, &zp, &stats, &err);
                             CHECK_ZERO("find_zero_point_lofted_adaptive_shot", rc, zp.angle_rad, shot, d);
                         }
@@ -252,10 +252,10 @@ static void test_abi_reported_repros()
             {
                 const double sight = 0.1, look = r.look, target = r.target;
                 const int32_t method = BCLIBCFFI_INTEGRATION_RK4;
-                const BCLIBCFFI_Shot shot = make_shot(method, t, sight, v, look);
+                const sc::Shot shot = make_shot(method, t, sight, v, look);
                 BCLIBCFFI_Error err;
                 double angle = 0.0;
-                const int32_t rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, target * kFt, 0, &angle, &err);
+                const int32_t rc = sc::find_zero_angle_lofted_shot(&shot, target * kFt, 0, &angle, &err);
                 CHECK_ZERO("repro find_zero_angle_lofted_shot", rc, angle, shot, target * kFt);
             }
 }
@@ -404,13 +404,13 @@ static void test_abi_downhill_wind_no_hang()
     w.direction_from_rad = 0.0;
     w.until_distance_ft = 1e9;
     w.max_distance_ft = 1e9;
-    BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, kTables[0], 0.1, 800.0, -85.0);
+    sc::Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, kTables[0], 0.1, 800.0, -85.0);
     shot.winds = &w;
     shot.wind_count = 1;
     BCLIBCFFI_MaxRangeResult mr;
     BCLIBCFFI_Error err;
     arm_watchdog(60);
-    CHECK(BCLIBCFFI_find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) == BCLIBCFFI_OK);
+    CHECK(sc::find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) == BCLIBCFFI_OK);
     disarm_watchdog();
 }
 
@@ -418,13 +418,13 @@ static void test_abi_downhill_wind_no_hang()
 static void test_downhill_out_of_range_is_reported()
 {
     const Table &t = kTables[0];
-    const BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, t, 0.1, 300.0, -20.0);
+    const sc::Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, t, 0.1, 300.0, -20.0);
     BCLIBCFFI_MaxRangeResult mr;
     BCLIBCFFI_Error err;
-    CHECK(BCLIBCFFI_find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) == BCLIBCFFI_OK);
+    CHECK(sc::find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) == BCLIBCFFI_OK);
     CHECK(mr.max_range_ft > 1000.0 * kFt);
     double angle = 0.0;
-    int32_t rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, 2.0 * mr.max_range_ft, 0, &angle, &err);
+    int32_t rc = sc::find_zero_angle_lofted_shot(&shot, 2.0 * mr.max_range_ft, 0, &angle, &err);
     CHECK(rc == BCLIBCFFI_ERR_OUT_OF_RANGE);
     CHECK(std::fabs(err.f64_1 - mr.max_range_ft) < 1e-6 * mr.max_range_ft); // reported max range
 }
@@ -456,20 +456,20 @@ static const Guard kGuard[] = {
 
 static double guard_value(const Guard &g)
 {
-    const BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, kTables[g.table], g.sight_m, g.v_mps, g.look_deg);
+    const sc::Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, kTables[g.table], g.sight_m, g.v_mps, g.look_deg);
     BCLIBCFFI_Error err;
     double angle = std::nan("");
     BCLIBCFFI_MaxRangeResult mr;
     switch (g.kind)
     {
     case 0:
-        BCLIBCFFI_find_zero_angle_shot(&shot, g.target_m * kFt, &angle, &err);
+        sc::find_zero_angle_shot(&shot, g.target_m * kFt, &angle, &err);
         return angle;
     case 1:
-        BCLIBCFFI_find_zero_angle_lofted_shot(&shot, g.target_m * kFt, 0, &angle, &err);
+        sc::find_zero_angle_lofted_shot(&shot, g.target_m * kFt, 0, &angle, &err);
         return angle;
     default:
-        if (BCLIBCFFI_find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) != BCLIBCFFI_OK)
+        if (sc::find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) != BCLIBCFFI_OK)
             return std::nan("");
         return g.kind == 2 ? mr.angle_at_max_rad : mr.max_range_ft;
     }

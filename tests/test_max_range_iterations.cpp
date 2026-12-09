@@ -12,7 +12,7 @@
 // The cases cover a flat, an uphill and a downhill line of sight, the edge-of-bracket maxima, and cMaxIterations 0, 1, 5.
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -59,14 +59,14 @@ static const double kM = 1.0 / 0.3048; // feet per metre
 static const double kAngleTol = 1e-9; // rad
 static const double kRangeTol = 1e-4;  // ft: the same shot integrated by C++ and by Python differs by about 2e-5 ft
 
-static BCLIBCFFI_Shot make_shot(double look_deg, int iterations)
+static sc::Shot make_shot(double look_deg, int iterations)
 {
     for (int i = 0; i < kG7Size; ++i)
     {
         g_mach[i] = kG7[i].mach;
         g_cd[i] = kG7[i].cd;
     }
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.31;
     s.weight_grain = 175.0;
@@ -108,10 +108,10 @@ static void test_abi()
 {
     for (const Case &c : kCases)
     {
-        const BCLIBCFFI_Shot shot = make_shot(c.look_deg, c.iterations);
+        const sc::Shot shot = make_shot(c.look_deg, c.iterations);
         BCLIBCFFI_MaxRangeResult mr;
         BCLIBCFFI_Error err;
-        const int32_t rc = BCLIBCFFI_find_max_range_shot(&shot, c.low_deg, c.high_deg, &mr, &err);
+        const int32_t rc = sc::find_max_range_shot(&shot, c.low_deg, c.high_deg, &mr, &err);
         CHECK(rc == BCLIBCFFI_OK);
         if (rc == BCLIBCFFI_OK)
             check("abi", c, mr.max_range_ft, mr.angle_at_max_rad);

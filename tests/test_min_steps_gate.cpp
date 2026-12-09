@@ -14,7 +14,7 @@
 // Expected dense point counts (start included) are those of the Python reference engines for the same shot.
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -36,9 +36,9 @@ static int failures = 0;
 static const double kMachG7[] = {0.0, 0.8, 1.2, 3.0};
 static const double kCdG7[] = {0.12, 0.13, 0.38, 0.30};
 
-static BCLIBCFFI_Shot make_shot(int32_t method, double sight_ft, double elevation_deg)
+static sc::Shot make_shot(int32_t method, double sight_ft, double elevation_deg)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.243;
     s.weight_grain = 175.0;
@@ -74,32 +74,32 @@ struct Case
     int32_t dense_points;
 };
 
-static int dense_points(const BCLIBCFFI_Shot &shot, bool adaptive, double range_limit_ft, int32_t *reason_out)
+static int dense_points(const sc::Shot &shot, bool adaptive, double range_limit_ft, int32_t *reason_out)
 {
-    BCLIBCFFI_TrajectoryRequest req;
+    sc::TrajectoryRequest req;
     std::memset(&req, 0, sizeof req);
     req.range_limit_ft = range_limit_ft;
     req.range_step_ft = range_limit_ft;
     req.filter_flags = BCLIBCFFI_TRAJ_FLAG_RANGE;
     BCLIBCFFI_TrajectoryData *rows = nullptr;
     int32_t n = 0, reason = -1, n_dense = 0;
-    BCLIBCFFI_DenseStep *dense = nullptr;
+    sc::DenseStep *dense = nullptr;
     BCLIBCFFI_Error err;
     std::memset(&err, 0, sizeof err);
     int32_t rc;
     if (adaptive)
-        rc = BCLIBCFFI_integrate_adaptive_shot(&shot, shot.method, 1e-8, 1e-8, &req, 1, &rows, &n, &dense, &n_dense,
+        rc = sc::integrate_adaptive_shot(&shot, shot.method, 1e-8, 1e-8, &req, 1, &rows, &n, &dense, &n_dense,
                                                &reason, nullptr, &err);
     else
-        rc = BCLIBCFFI_integrate_dense_shot(&shot, &req, 1, &rows, &n, &dense, &n_dense, &reason, &err);
+        rc = sc::integrate_dense_shot(&shot, &req, 1, &rows, &n, &dense, &n_dense, &reason, &err);
     if (rc != BCLIBCFFI_OK)
     {
         std::fprintf(stderr, "  rc %d: %s\n", (int)rc, err.message);
         CHECK(rc == BCLIBCFFI_OK);
         return -1;
     }
-    BCLIBCFFI_free_trajectory(rows);
-    BCLIBCFFI_free_base_trajectory(dense);
+    sc::free_trajectory(rows);
+    sc::free_base_trajectory(dense);
     *reason_out = reason;
     return n_dense;
 }
@@ -108,7 +108,7 @@ static void check_cases(const char *name, int32_t method, bool adaptive, const C
 {
     for (int i = 0; i < n; ++i)
     {
-        const BCLIBCFFI_Shot s = make_shot(method, 0.0, 0.0);
+        const sc::Shot s = make_shot(method, 0.0, 0.0);
         int32_t reason = -1;
         const int got = dense_points(s, adaptive, cases[i].range_limit_ft, &reason);
         if (got != cases[i].dense_points || reason != BCLIBCFFI_TERM_TARGET_RANGE_REACHED)

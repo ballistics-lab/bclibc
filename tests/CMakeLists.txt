@@ -29,7 +29,8 @@ target_compile_features(bclibc_test_rk45_integrators PRIVATE cxx_std_17)
 
 add_test(NAME bclibc_test_rk45_integrators COMMAND bclibc_test_rk45_integrators)
 
-# C ABI checks for the adaptive entry points of bclibc_ffi.h (status codes, tolerances, stats, dense output).
+# C ABI checks for the adaptive engine (status codes, per-call tolerances, stats, dense output), through the shared library and
+# the one-call helpers of ffi_shot_calls.hpp (ported from the v2 entry points, ABI v3 phase 5).
 add_executable(bclibc_test_ffi_adaptive
     test_ffi_adaptive.cpp
 )
@@ -51,7 +52,7 @@ target_compile_features(bclibc_test_zero_limits PRIVATE cxx_std_17)
 
 add_test(NAME bclibc_test_zero_limits COMMAND bclibc_test_zero_limits)
 
-# C ABI checks for BCLIBCFFI_integrate_dense_shot_stats(): the fixed-step records and their step count.
+# C ABI checks for the fixed-step integration with its step count (records and integration_step_count), shared library.
 add_executable(bclibc_test_ffi_fixed_stats
     test_ffi_fixed_stats.cpp
 )
@@ -63,18 +64,15 @@ target_compile_features(bclibc_test_ffi_fixed_stats PRIVATE cxx_std_17)
 add_test(NAME bclibc_test_ffi_fixed_stats COMMAND bclibc_test_ffi_fixed_stats)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# ABI v3 header contract (roadmap phase 2, plan 4.3): the tests below check include/bclibc/ffi/bclibc_ffi_v3.h.
+# The C ABI (ABI v3, include/bclibc/ffi/bclibc_ffi.h, the only header): the tests below check it.
 #
-#   BCLIBCFFI_TEST_HEADER  the header the v3 tests include (one place to change if the v3 declarations move)
 #   test_ffi_layout.c      pure C99, -Wall -Wextra -pedantic -Werror: every offset, size, member type and enum value of
 #                          plan 1.3/1.4, and get_layout() against offsetof()
 #   test_ffi_engine.cpp    the 45 signatures of plan 1.5 at compile time and the phase 3 oracle (see the block below)
-#   check_ffi_v3_header.cmake  header text: 45 symbols, no ERR_GENERIC in the v3 section, no removed v2 types
+#   check_ffi_v3_header.cmake  header text: 45 symbols, no ERR_GENERIC, no removed v2 types, no v2 coexistence remnant
+#   check_ffi_exports.cmake    the shared library exports exactly those 45 names (Linux, version script)
 # ---------------------------------------------------------------------------------------------------------------------
-# Phases 2 to 4: the v3 declarations live in bclibc_ffi_v3.h next to the v2 header (the type names collide). Phase 5 folds
-# them into bclibc_ffi.h and this line goes back to "bclibc/ffi/bclibc_ffi.h".
-set(BCLIBCFFI_V3_HEADER_REL "bclibc/ffi/bclibc_ffi_v3.h")
-set(BCLIBCFFI_V3_HEADER "${BCLIBC_INCLUDE_DIR}/${BCLIBCFFI_V3_HEADER_REL}")
+set(BCLIBCFFI_HEADER "${BCLIBC_INCLUDE_DIR}/bclibc/ffi/bclibc_ffi.h")
 
 include(CheckLanguage)
 check_language(C)
@@ -84,7 +82,6 @@ if(CMAKE_C_COMPILER)
     add_executable(bclibc_test_ffi_layout test_ffi_layout.c)
     target_link_libraries(bclibc_test_ffi_layout PRIVATE bclibc_ffi)
     target_include_directories(bclibc_test_ffi_layout PRIVATE "${BCLIBC_INCLUDE_DIR}")
-    target_compile_definitions(bclibc_test_ffi_layout PRIVATE "BCLIBCFFI_TEST_HEADER=\"${BCLIBCFFI_V3_HEADER_REL}\"")
     # C99 proper: no GNU extensions, so the header is proven to be plain C99 (the C test uses no _Static_assert).
     set_target_properties(bclibc_test_ffi_layout PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     if(MSVC)
@@ -98,8 +95,8 @@ else()
     message(WARNING "No C compiler: bclibc_test_ffi_layout (the ABI v3 C99 layout test) is not built")
 endif()
 
-# The ABI v3 engine tests (phase 3). One binary holds the C ABI layers (bclibc_ffi.cpp and bclibc_ffi_v3.cpp compiled in) and the
-# C++ core they wrap, as bclibc_test_zero_close_target: linking the shared bclibc_ffi next to bclibc_core would load the core
+# The ABI engine tests (phase 3). One binary holds the C ABI layer (bclibc_ffi.cpp compiled in) and the
+# C++ core it wraps, as bclibc_test_zero_close_target: linking the shared bclibc_ffi next to bclibc_core would load the core
 # twice (an ODR violation under ASan), and the oracle needs the core's own BCLIBC_BaseEngine in the same process.
 #   test_ffi_engine.cpp  the direct-core oracle (12 operations x 6 methods, bit for bit), the plan 4.3 cases and the compile-time
 #                        signature checks of phase 2. Argument: matrix | chain | cases | all [case name filter]. RED until the
@@ -111,11 +108,9 @@ foreach(_t test_ffi_engine test_ffi_errors test_ffi_traj_seq test_ffi_helpers)
     add_executable(bclibc_${_t}
         ${_t}.cpp
         "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp"
-        "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi_v3.cpp"
     )
     target_link_libraries(bclibc_${_t} PRIVATE bclibc_core)
     target_include_directories(bclibc_${_t} PRIVATE "${BCLIBC_INCLUDE_DIR}" "${BCLIBC_SRC_DIR}/ffi" "${CMAKE_BINARY_DIR}/generated")
-    target_compile_definitions(bclibc_${_t} PRIVATE "BCLIBCFFI_TEST_HEADER=\"${BCLIBCFFI_V3_HEADER_REL}\"")
     target_compile_features(bclibc_${_t} PRIVATE cxx_std_17)
     add_test(NAME bclibc_${_t} COMMAND bclibc_${_t})
 endforeach()
@@ -144,7 +139,7 @@ set_tests_properties(bclibc_test_ffi_traj_seq_dense PROPERTIES TIMEOUT 1800)
 set_tests_properties(bclibc_test_ffi_traj_seq_golden PROPERTIES TIMEOUT 3600)
 set_tests_properties(bclibc_test_ffi_helpers PROPERTIES TIMEOUT 900)
 
-# The phase 4 symbols through the shared library, and the exported names of the four v2 colliders (dlsym on POSIX).
+# The ABI through the shared library: the 45 exported names (dlsym on POSIX) and a sequence across the library boundary.
 add_executable(bclibc_test_ffi_v3_shared test_ffi_v3_shared.cpp)
 target_link_libraries(bclibc_test_ffi_v3_shared PRIVATE bclibc_ffi ${CMAKE_DL_LIBS})
 target_include_directories(bclibc_test_ffi_v3_shared PRIVATE "${BCLIBC_INCLUDE_DIR}")
@@ -152,7 +147,7 @@ target_compile_features(bclibc_test_ffi_v3_shared PRIVATE cxx_std_17)
 add_test(NAME bclibc_test_ffi_v3_shared COMMAND bclibc_test_ffi_v3_shared)
 set_tests_properties(bclibc_test_ffi_v3_shared PROPERTIES TIMEOUT 120)
 
-# The header with BCLIBC_FFI_PARSE_ONLY (C99 and C++17) and the v2 + v3 in one translation unit (both orders): compiler runs.
+# The header with BCLIBC_FFI_PARSE_ONLY (C99 and C++17), and alone / twice (C99 and C++17): compiler runs.
 # The cases are compiled by try_compile() while CMake configures, with the configured C / C++ compilers, their flags and the
 # environment of the generator (a hand-made `cl` call from ctest has no INCLUDE / LIB on Windows); the ctest entry reports the result.
 include("${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_v3_header_compile.cmake")
@@ -166,15 +161,28 @@ set_tests_properties(bclibc_ffi_v3_header_compile PROPERTIES TIMEOUT 120)
 add_executable(bclibc_test_ffi_enums test_ffi_enums.cpp)
 target_link_libraries(bclibc_test_ffi_enums PRIVATE bclibc_core)
 target_include_directories(bclibc_test_ffi_enums PRIVATE "${BCLIBC_INCLUDE_DIR}" "${CMAKE_BINARY_DIR}/generated")
-target_compile_definitions(bclibc_test_ffi_enums PRIVATE "BCLIBCFFI_TEST_HEADER=\"${BCLIBCFFI_V3_HEADER_REL}\"")
 target_compile_features(bclibc_test_ffi_enums PRIVATE cxx_std_17)
 add_test(NAME bclibc_test_ffi_enums COMMAND bclibc_test_ffi_enums)
 set_tests_properties(bclibc_test_ffi_enums PROPERTIES TIMEOUT 120)
 
 add_test(NAME bclibc_ffi_v3_header_text
-    COMMAND ${CMAKE_COMMAND} -DHEADER=${BCLIBCFFI_V3_HEADER}
+    COMMAND ${CMAKE_COMMAND} -DHEADER=${BCLIBCFFI_HEADER}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_v3_header.cmake")
 set_tests_properties(bclibc_ffi_v3_header_text PROPERTIES TIMEOUT 60)
+
+# The shared library exports exactly the 45 names of the header. The version script (BCLIBCFFI_* global, the rest local) is
+# applied to non-Debug Linux builds only (the top-level CMakeLists.txt), so is the check.
+if(LINUX_BUILD AND NOT CMAKE_BUILD_TYPE MATCHES "Debug")
+    find_program(BCLIBC_NM_PROGRAM NAMES nm)
+    if(BCLIBC_NM_PROGRAM)
+        add_test(NAME bclibc_ffi_exports
+            COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:bclibc_ffi> -DNM=${BCLIBC_NM_PROGRAM}
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_exports.cmake")
+        set_tests_properties(bclibc_ffi_exports PROPERTIES TIMEOUT 60)
+    else()
+        message(WARNING "nm not found: bclibc_ffi_exports (the exported symbol count) is not registered")
+    endif()
+endif()
 
 # The zero angle of a target closer than about twice the sight height: the shot fired with it must reach the line of
 # sight (C ABI and C++ core), and the zero of every farther target is unchanged (recorded values).

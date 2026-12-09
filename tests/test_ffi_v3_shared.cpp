@@ -1,12 +1,12 @@
-// ABI v3 phase 4: the phase 4 symbols through the SHARED library (the other v3 tests compile the ABI layer into the executable).
-// What only a shared build proves: the symbols are exported, the four names that collide with v2 are exported as BCLIBCFFI_v3_*
-// next to the v2 ones (two different functions), and a sequence works across the library boundary. Plain C++17, no core headers.
+// The ABI through the SHARED library (the other ABI tests compile the ABI layer into the executable).
+// What only a shared build proves: the 45 functions of the header are exported under their final names, and a sequence works
+// across the library boundary. Plain C++17, no core headers.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
 
-#include "bclibc/ffi/bclibc_ffi_v3.h"
+#include "bclibc/ffi/bclibc_ffi.h"
 
 #if !defined(_WIN32)
 #include <dlfcn.h>
@@ -67,7 +67,7 @@ int main()
     BCLIBCFFI_traj_seq_destroy(seq);
     BCLIBCFFI_traj_seq_destroy(nullptr);
 
-    // the helpers (the names are the final ones; the four colliders are macros onto BCLIBCFFI_v3_*)
+    // the helpers
     CHECK(BCLIBCFFI_interpolate_3pt(1.0, 0.0, 1.0, 2.0, 0.0, 1.0, 4.0) == 1.0);
     double v = -1.0;
     CHECK(BCLIBCFFI_interpolate_2pt(0.5, 0.0, 1.0, 1.0, 3.0, &v, &err) == BCLIBCFFI_OK && v == 2.0);
@@ -77,23 +77,24 @@ int main()
     CHECK(BCLIBCFFI_get_layout(lay, 256) > 0);
 
 #if !defined(_WIN32)
-    // the exported names: the v3 spelling and the v2 one are both there and are different functions
-    const char *pairs[4][2] = {{"BCLIBCFFI_v3_get_layout", "BCLIBCFFI_get_layout"},
-                               {"BCLIBCFFI_v3_base_traj_interpolate", "BCLIBCFFI_base_traj_interpolate"},
-                               {"BCLIBCFFI_v3_interpolate_2pt", "BCLIBCFFI_interpolate_2pt"},
-                               {"BCLIBCFFI_v3_interpolate_trajectory_data", "BCLIBCFFI_interpolate_trajectory_data"}};
-    for (int i = 0; i < 4; ++i)
-    {
-        void *a = dlsym(RTLD_DEFAULT, pairs[i][0]);
-        void *b = dlsym(RTLD_DEFAULT, pairs[i][1]);
-        if (!a || !b || a == b)
-            std::fprintf(stderr, "symbols %s (%p) and %s (%p)\n", pairs[i][0], a, pairs[i][1], b);
-        CHECK(a != nullptr);
-        CHECK(b != nullptr);
-        CHECK(a != b);
-    }
-    const char *plain[] = {"BCLIBCFFI_traj_seq_create", "BCLIBCFFI_traj_seq_destroy", "BCLIBCFFI_traj_seq_append", "BCLIBCFFI_traj_seq_length", "BCLIBCFFI_traj_seq_data", "BCLIBCFFI_traj_seq_get", "BCLIBCFFI_traj_seq_get_at", "BCLIBCFFI_traj_seq_get_at_slant_height", "BCLIBCFFI_traj_seq_interpolate_at", "BCLIBCFFI_traj_get_at", "BCLIBCFFI_traj_get_at_slant_height", "BCLIBCFFI_traj_interpolate_at", "BCLIBCFFI_interpolate_3pt", "BCLIBCFFI_hermite", "BCLIBCFFI_get_correction", "BCLIBCFFI_calculate_energy", "BCLIBCFFI_calculate_ogw"};
-    for (const char *s : plain)
+    // the 45 exported names (dlsym on POSIX); the exact set of the library is checked by bclibc_ffi_exports
+    const char *names[] = {
+        "BCLIBCFFI_get_version", "BCLIBCFFI_get_layout", "BCLIBCFFI_engine_create", "BCLIBCFFI_engine_destroy",
+        "BCLIBCFFI_engine_set_method", "BCLIBCFFI_engine_get_method", "BCLIBCFFI_engine_set_config",
+        "BCLIBCFFI_engine_get_config", "BCLIBCFFI_engine_set_shot", "BCLIBCFFI_engine_set_tolerances",
+        "BCLIBCFFI_engine_get_tolerances", "BCLIBCFFI_engine_get_step_stats", "BCLIBCFFI_engine_trajectory_data_from_base",
+        "BCLIBCFFI_engine_integrate", "BCLIBCFFI_engine_integrate_at", "BCLIBCFFI_engine_find_apex",
+        "BCLIBCFFI_engine_error_at_distance", "BCLIBCFFI_engine_init_zero_calculation", "BCLIBCFFI_engine_find_max_range",
+        "BCLIBCFFI_engine_zero_angle_with_fallback", "BCLIBCFFI_engine_zero_angle", "BCLIBCFFI_engine_find_zero_angle",
+        "BCLIBCFFI_engine_zero_point_with_fallback", "BCLIBCFFI_engine_find_zero_point", "BCLIBCFFI_engine_range_for_angle",
+        "BCLIBCFFI_traj_seq_create", "BCLIBCFFI_traj_seq_destroy", "BCLIBCFFI_traj_seq_append", "BCLIBCFFI_traj_seq_length",
+        "BCLIBCFFI_traj_seq_data", "BCLIBCFFI_traj_seq_get", "BCLIBCFFI_traj_seq_get_at",
+        "BCLIBCFFI_traj_seq_get_at_slant_height", "BCLIBCFFI_traj_seq_interpolate_at", "BCLIBCFFI_traj_get_at",
+        "BCLIBCFFI_traj_get_at_slant_height", "BCLIBCFFI_traj_interpolate_at", "BCLIBCFFI_get_correction",
+        "BCLIBCFFI_calculate_energy", "BCLIBCFFI_calculate_ogw", "BCLIBCFFI_hermite", "BCLIBCFFI_interpolate_3pt",
+        "BCLIBCFFI_interpolate_2pt", "BCLIBCFFI_base_traj_interpolate", "BCLIBCFFI_interpolate_trajectory_data"};
+    CHECK(sizeof names / sizeof names[0] == 45);
+    for (const char *s : names)
     {
         const bool found = dlsym(RTLD_DEFAULT, s) != nullptr;
         if (!found)

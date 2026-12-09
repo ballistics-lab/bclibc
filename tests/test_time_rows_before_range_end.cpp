@@ -8,7 +8,7 @@
 // row present, rows within 0.15 m and 1e-3 s of the rk4 row of the same index (the integrators differ ~0.03 m, ~2e-4 s).
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -34,9 +34,9 @@ static const double kFtPerM = 1.0 / 0.3048;
 // rows of the adaptive method against the rk4 row of the same index: 0.15 m (the integrators differ ~0.03 m)
 static const double kTolXFt = 0.15 * kFtPerM;
 
-static BCLIBCFFI_Shot make_shot(int32_t method)
+static sc::Shot make_shot(int32_t method)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.243;
     s.weight_grain = 175.0;
@@ -71,9 +71,9 @@ struct Row
     double time, x, y;
 };
 
-static bool run(const BCLIBCFFI_Shot &shot, bool adaptive, double dist_step_m, std::vector<Row> &out)
+static bool run(const sc::Shot &shot, bool adaptive, double dist_step_m, std::vector<Row> &out)
 {
-    BCLIBCFFI_TrajectoryRequest req;
+    sc::TrajectoryRequest req;
     std::memset(&req, 0, sizeof req);
     req.range_limit_ft = 1500.0 * kFtPerM;
     req.range_step_ft = dist_step_m * kFtPerM;
@@ -81,15 +81,15 @@ static bool run(const BCLIBCFFI_Shot &shot, bool adaptive, double dist_step_m, s
     req.filter_flags = BCLIBCFFI_TRAJ_FLAG_RANGE;
     BCLIBCFFI_TrajectoryData *rows = nullptr;
     int32_t n = 0, reason = -1, n_dense = 0;
-    BCLIBCFFI_DenseStep *dense = nullptr;
+    sc::DenseStep *dense = nullptr;
     BCLIBCFFI_Error err;
     std::memset(&err, 0, sizeof err);
     int32_t rc;
     if (adaptive)
-        rc = BCLIBCFFI_integrate_adaptive_shot(&shot, shot.method, 1e-8, 1e-8, &req, 0, &rows, &n, &dense, &n_dense,
+        rc = sc::integrate_adaptive_shot(&shot, shot.method, 1e-8, 1e-8, &req, 0, &rows, &n, &dense, &n_dense,
                                                &reason, nullptr, &err);
     else
-        rc = BCLIBCFFI_integrate_dense_shot(&shot, &req, 0, &rows, &n, &dense, &n_dense, &reason, &err);
+        rc = sc::integrate_dense_shot(&shot, &req, 0, &rows, &n, &dense, &n_dense, &reason, &err);
     if (rc != BCLIBCFFI_OK)
     {
         std::fprintf(stderr, "  rc %d: %s\n", (int)rc, err.message);
@@ -97,8 +97,8 @@ static bool run(const BCLIBCFFI_Shot &shot, bool adaptive, double dist_step_m, s
     }
     for (int i = 0; i < n; ++i)
         out.push_back({rows[i].flag, rows[i].time, rows[i].distance_ft, rows[i].height_ft});
-    BCLIBCFFI_free_trajectory(rows);
-    BCLIBCFFI_free_base_trajectory(dense);
+    sc::free_trajectory(rows);
+    sc::free_base_trajectory(dense);
     return true;
 }
 

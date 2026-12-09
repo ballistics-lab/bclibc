@@ -14,13 +14,13 @@
 // of the canted barrel missed (the lofted zero of a canted rifle by about a kilometre).
 //
 // The test computes (E, Az) here, from the formulas above, and checks: the zeros (low, lofted, the point entries, the Newton
-// entry) hit when fired with them; the error of the solver's own trial (BCLIBCFFI_error_at_distance_shot, which is given only
+// entry) hit when fired with them; the error of the solver's own trial (sc::error_at_distance_shot, which is given only
 // E) equals the error of the shot fired with the closed-form azimuth; an elevation that is not reachable is clamped to the
 // reachable limit; the lofted zero of the canted shot of the report (cant 10, 300 m) is the shot of the Python reference
 // (elevation 79.87 deg, azimuth 80.6 deg).
 // `--print` prints the values compared with the Python reference.
 
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -58,14 +58,14 @@ static double g_mach[sizeof kG7 / sizeof kG7[0]];
 static double g_cd[sizeof kG7 / sizeof kG7[0]];
 
 // The shot of the report: G7 bc 0.31, 175 gr, 0.308 in, 800 m/s, sight height 0.05 m, twist 11, no wind.
-static BCLIBCFFI_Shot make_shot(int32_t method, double look_deg, double cant_deg)
+static sc::Shot make_shot(int32_t method, double look_deg, double cant_deg)
 {
     for (int i = 0; i < kG7Size; ++i)
     {
         g_mach[i] = kG7[i].mach;
         g_cd[i] = kG7[i].cd;
     }
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.31;
     s.weight_grain = 175.0;
@@ -141,43 +141,43 @@ static double azimuth_for_elevation(double look, double cant, double elev)
 
 // ---- solver / fire helpers ------------------------------------------------------------------------------------------
 
-static int32_t zero_angle(const BCLIBCFFI_Shot &shot, double d_m, int lofted, double *angle, BCLIBCFFI_Error *err)
+static int32_t zero_angle(const sc::Shot &shot, double d_m, int lofted, double *angle, BCLIBCFFI_Error *err)
 {
     std::memset(err, 0, sizeof *err);
     if (is_adaptive(shot.method))
     {
-        BCLIBCFFI_StepStats st{0, 0};
-        return BCLIBCFFI_find_zero_angle_lofted_adaptive_shot(&shot, shot.method, kTol, kTol, d_m * kFt, lofted, angle, &st, err);
+        sc::StepStats st{0, 0};
+        return sc::find_zero_angle_lofted_adaptive_shot(&shot, shot.method, kTol, kTol, d_m * kFt, lofted, angle, &st, err);
     }
-    return BCLIBCFFI_find_zero_angle_lofted_shot(&shot, d_m * kFt, lofted, angle, err);
+    return sc::find_zero_angle_lofted_shot(&shot, d_m * kFt, lofted, angle, err);
 }
 
-static int32_t zero_point(const BCLIBCFFI_Shot &shot, double d_m, int lofted, BCLIBCFFI_ZeroPointResult *out,
+static int32_t zero_point(const sc::Shot &shot, double d_m, int lofted, BCLIBCFFI_ZeroPointResult *out,
                           BCLIBCFFI_Error *err)
 {
     std::memset(err, 0, sizeof *err);
     std::memset(out, 0, sizeof *out);
     if (is_adaptive(shot.method))
     {
-        BCLIBCFFI_StepStats st{0, 0};
-        return BCLIBCFFI_find_zero_point_lofted_adaptive_shot(&shot, shot.method, kTol, kTol, d_m * kFt, lofted, out, &st, err);
+        sc::StepStats st{0, 0};
+        return sc::find_zero_point_lofted_adaptive_shot(&shot, shot.method, kTol, kTol, d_m * kFt, lofted, out, &st, err);
     }
-    return BCLIBCFFI_find_zero_point_lofted_shot(&shot, d_m * kFt, lofted, out, err);
+    return sc::find_zero_point_lofted_shot(&shot, d_m * kFt, lofted, out, err);
 }
 
-static int32_t zero_newton(const BCLIBCFFI_Shot &shot, double d_m, double *angle, BCLIBCFFI_Error *err)
+static int32_t zero_newton(const sc::Shot &shot, double d_m, double *angle, BCLIBCFFI_Error *err)
 {
     std::memset(err, 0, sizeof *err);
     if (is_adaptive(shot.method))
     {
-        BCLIBCFFI_StepStats st{0, 0};
-        return BCLIBCFFI_find_zero_angle_newton_adaptive_shot(&shot, shot.method, kTol, kTol, d_m * kFt, angle, &st, err);
+        sc::StepStats st{0, 0};
+        return sc::find_zero_angle_newton_adaptive_shot(&shot, shot.method, kTol, kTol, d_m * kFt, angle, &st, err);
     }
-    return BCLIBCFFI_find_zero_angle_newton_shot(&shot, d_m * kFt, angle, err);
+    return sc::find_zero_angle_newton_shot(&shot, d_m * kFt, angle, err);
 }
 
 // A shot that is fired for a long flight: the limits that end a shot short are lifted (the zero search does the same).
-static BCLIBCFFI_Shot lifted(BCLIBCFFI_Shot shot)
+static sc::Shot lifted(sc::Shot shot)
 {
     shot.config.cMinimumVelocity = 0.0;
     shot.config.cMaximumDrop = -60000.0;
@@ -186,23 +186,23 @@ static BCLIBCFFI_Shot lifted(BCLIBCFFI_Shot shot)
 }
 
 // The shot fired at elevation E with azimuth Az, where its x reaches the target: the point of the flight.
-static bool fire_at(BCLIBCFFI_Shot shot, double elevation, double azimuth, double d_m, BCLIBCFFI_BaseTrajData *hit)
+static bool fire_at(sc::Shot shot, double elevation, double azimuth, double d_m, BCLIBCFFI_BaseTrajData *hit)
 {
     shot.barrel_elevation_rad = elevation;
     shot.barrel_azimuth_rad = azimuth;
     const double tx = d_m * kFt * std::cos(shot.look_angle_rad);
-    BCLIBCFFI_Interception ic;
+    sc::Interception ic;
     std::memset(&ic, 0, sizeof ic);
     BCLIBCFFI_Error err;
     std::memset(&err, 0, sizeof err);
     int32_t rc;
     if (is_adaptive(shot.method))
     {
-        BCLIBCFFI_StepStats st{0, 0};
-        rc = BCLIBCFFI_integrate_at_adaptive_shot(&shot, shot.method, kTol, kTol, BCLIBCFFI_INTERP_KEY_POS_X, tx, &ic, &st, &err);
+        sc::StepStats st{0, 0};
+        rc = sc::integrate_at_adaptive_shot(&shot, shot.method, kTol, kTol, BCLIBCFFI_INTERP_KEY_POS_X, tx, &ic, &st, &err);
     }
     else
-        rc = BCLIBCFFI_integrate_at_shot(&shot, BCLIBCFFI_INTERP_KEY_POS_X, tx, &ic, &err);
+        rc = sc::integrate_at_shot(&shot, BCLIBCFFI_INTERP_KEY_POS_X, tx, &ic, &err);
     if (rc != BCLIBCFFI_OK)
         return false;
     *hit = ic.raw_data;
@@ -210,7 +210,7 @@ static bool fire_at(BCLIBCFFI_Shot shot, double elevation, double azimuth, doubl
 }
 
 // Height (ft) above the target of the shot fired at E with the closed-form azimuth of the canted barrel.
-static double miss_fired(const BCLIBCFFI_Shot &shot, double elevation, double d_m)
+static double miss_fired(const sc::Shot &shot, double elevation, double d_m)
 {
     const double look = shot.look_angle_rad, cant = shot.cant_angle_rad;
     BCLIBCFFI_BaseTrajData hit;
@@ -220,9 +220,9 @@ static double miss_fired(const BCLIBCFFI_Shot &shot, double elevation, double d_
 }
 
 // The error of the solver's own trial at E: it is given only E.
-static double error_trial(const BCLIBCFFI_Shot &shot_in, double elevation, double d_m)
+static double error_trial(const sc::Shot &shot_in, double elevation, double d_m)
 {
-    BCLIBCFFI_Shot shot = lifted(shot_in);
+    sc::Shot shot = lifted(shot_in);
     const double tx = d_m * kFt * std::cos(shot.look_angle_rad), ty = d_m * kFt * std::sin(shot.look_angle_rad);
     double f = 1e9;
     BCLIBCFFI_Error err;
@@ -230,11 +230,11 @@ static double error_trial(const BCLIBCFFI_Shot &shot_in, double elevation, doubl
     int32_t rc;
     if (is_adaptive(shot.method))
     {
-        BCLIBCFFI_StepStats st{0, 0};
-        rc = BCLIBCFFI_error_at_distance_adaptive_shot(&shot, shot.method, kTol, kTol, elevation, tx, ty, &f, nullptr, &st, &err);
+        sc::StepStats st{0, 0};
+        rc = sc::error_at_distance_adaptive_shot(&shot, shot.method, kTol, kTol, elevation, tx, ty, &f, nullptr, &st, &err);
     }
     else
-        rc = BCLIBCFFI_error_at_distance_shot(&shot, elevation, tx, ty, &f, nullptr, &err);
+        rc = sc::error_at_distance_shot(&shot, elevation, tx, ty, &f, nullptr, &err);
     return rc == BCLIBCFFI_OK ? f : 1e9;
 }
 
@@ -268,7 +268,7 @@ static void test_low_zero_hits()
             for (double look : {0.0, 5.0})
                 for (double d : {300.0, 1000.0})
                 {
-                    const BCLIBCFFI_Shot shot = make_shot(kMethods[mi], look, cant);
+                    const sc::Shot shot = make_shot(kMethods[mi], look, cant);
                     BCLIBCFFI_Error err;
                     double e_zero = 0.0;
                     const int32_t rc = zero_angle(shot, d, 0, &e_zero, &err);
@@ -312,7 +312,7 @@ static void test_trial_azimuth_is_the_model()
         for (double cant : {10.0, 45.0, -45.0})
             for (double look : {0.0, 5.0})
             {
-                const BCLIBCFFI_Shot shot = make_shot(kMethods[mi], look, cant);
+                const sc::Shot shot = make_shot(kMethods[mi], look, cant);
                 const double d = 400.0;
                 for (double e : {0.01, 0.05, 0.1, 0.3, 0.6})
                 {
@@ -332,7 +332,7 @@ static void test_unreachable_is_clamped()
     for (double cant : {45.0, 70.0})
         for (double look : {0.0, 5.0})
         {
-            const BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, look, cant);
+            const sc::Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, look, cant);
             const double big_r = std::hypot(std::sin(rad(look)), std::cos(rad(look)) * std::cos(rad(cant)));
             const double e_max = std::asin(big_r);
             const double e_beyond = std::fmin(e_max + 0.3, 1.5);
@@ -355,7 +355,7 @@ static void test_lofted_zero_with_cant()
 {
     for (int mi = 0; mi < 2; ++mi)
     {
-        const BCLIBCFFI_Shot shot = make_shot(kMethods[mi], 0.0, 10.0);
+        const sc::Shot shot = make_shot(kMethods[mi], 0.0, 10.0);
         BCLIBCFFI_Error err;
         double e_zero = 0.0;
         const int32_t rc = zero_angle(shot, 300.0, 1, &e_zero, &err);
@@ -388,19 +388,19 @@ static void test_max_range_with_cant()
 {
     for (double cant : {10.0, 45.0})
     {
-        const BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, 0.0, cant);
+        const sc::Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, 0.0, cant);
         BCLIBCFFI_MaxRangeResult mr;
         BCLIBCFFI_Error err;
         std::memset(&mr, 0, sizeof mr);
         std::memset(&err, 0, sizeof err);
-        CHECK(BCLIBCFFI_find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) == BCLIBCFFI_OK);
+        CHECK(sc::find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) == BCLIBCFFI_OK);
         // the reach of the cant bounds the elevation: the range is that of an elevation that can be fired
         const double e_reach = std::asin(std::cos(rad(cant)));
         CHECK(mr.angle_at_max_rad <= e_reach + 1e-4);
         CHECK(mr.max_range_ft > 0.0);
         // range_for_angle at E, with the shot's own aim, agrees with the solver's range at the maximum
         double r = 0.0;
-        CHECK(BCLIBCFFI_range_for_angle_shot(&shot, mr.angle_at_max_rad, &r, &err) == BCLIBCFFI_OK);
+        CHECK(sc::range_for_angle_shot(&shot, mr.angle_at_max_rad, &r, &err) == BCLIBCFFI_OK);
         CHECK(std::fabs(r - mr.max_range_ft) < 1e-6 * mr.max_range_ft);
         if (g_print)
             std::printf("maxrange cant %g: %.9f ft at %.9f deg\n", cant, mr.max_range_ft, deg(mr.angle_at_max_rad));

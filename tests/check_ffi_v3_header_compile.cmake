@@ -1,9 +1,8 @@
-# Compiles tiny translation units against the ABI v3 and v2 headers with the compilers and flags the build system is configured
-# with, and checks what the compiler says (ABI v3 phase 4, plan 4.3):
+# Compiles tiny translation units against the header (include/bclibc/ffi/bclibc_ffi.h) with the compilers and flags the build
+# system is configured with, and checks what the compiler says (plan 4.3):
 #   - BCLIBC_FFI_PARSE_ONLY: header_parse_only.c parses as C and as C++17 and BCLIBC_API is empty there;
 #   - PARSE_ONLY together with BCLIBC_FFI_EXPORT is the documented #error;
-#   - the v2 and v3 headers in one translation unit are the documented #error, in both include orders; each header alone
-#     compiles without a warning (the control: the #error comes from the pair, not from a broken include path).
+#   - the header alone, and included twice, compiles without a warning as C99 and as C++17.
 #
 # The cases are run with try_compile() at configure time, so the compiler is the one CMake configured, with the environment the
 # generator set up (a Visual Studio generator provides INCLUDE/LIB; a hand-made `cl` call from ctest does not have them). A
@@ -32,12 +31,10 @@ function(bclibc_check_ffi_headers include_dir src_dir work_dir result_file)
     # the sources: the C++ copy of header_parse_only.c has to carry a C++ extension to be compiled as C++
     configure_file("${src_dir}/header_parse_only.c" "${work_dir}/parse_only.c" COPYONLY)
     configure_file("${src_dir}/header_parse_only.c" "${work_dir}/parse_only.cpp" COPYONLY)
-    file(WRITE "${work_dir}/pe.cpp" "#define BCLIBC_FFI_PARSE_ONLY\n#define BCLIBC_FFI_EXPORT\n#include \"bclibc/ffi/bclibc_ffi_v3.h\"\n")
+    file(WRITE "${work_dir}/pe.cpp" "#define BCLIBC_FFI_PARSE_ONLY\n#define BCLIBC_FFI_EXPORT\n#include \"bclibc/ffi/bclibc_ffi.h\"\n")
     foreach(_ext c cpp)
-        file(WRITE "${work_dir}/v2.${_ext}" "#include \"bclibc/ffi/bclibc_ffi.h\"\n")
-        file(WRITE "${work_dir}/v3.${_ext}" "#include \"bclibc/ffi/bclibc_ffi_v3.h\"\n")
-        file(WRITE "${work_dir}/v2v3.${_ext}" "#include \"bclibc/ffi/bclibc_ffi.h\"\n#include \"bclibc/ffi/bclibc_ffi_v3.h\"\n")
-        file(WRITE "${work_dir}/v3v2.${_ext}" "#include \"bclibc/ffi/bclibc_ffi_v3.h\"\n#include \"bclibc/ffi/bclibc_ffi.h\"\n")
+        file(WRITE "${work_dir}/once.${_ext}" "#include \"bclibc/ffi/bclibc_ffi.h\"\n")
+        file(WRITE "${work_dir}/twice.${_ext}" "#include \"bclibc/ffi/bclibc_ffi.h\"\n#include \"bclibc/ffi/bclibc_ffi.h\"\n")
     endforeach()
 
     # no link step: the sources have no main
@@ -78,8 +75,6 @@ function(bclibc_check_ffi_headers include_dir src_dir work_dir result_file)
         unset(${_var} CACHE)
     endmacro()
 
-    set(_pair_error "include one of them per translation unit")
-
     # 1. PARSE_ONLY from C and from C++
     if(_have_c)
         run_case("parse-only C99" OK c "${work_dir}/parse_only.c")
@@ -89,16 +84,12 @@ function(bclibc_check_ffi_headers include_dir src_dir work_dir result_file)
     # 2. PARSE_ONLY with EXPORT
     run_case("parse-only + export" "BCLIBC_FFI_PARSE_ONLY empties BCLIBC_API" cxx "${work_dir}/pe.cpp")
 
-    # 3. v2 and v3 together, and each alone
-    run_case("v2 alone (C++)" OK cxx "${work_dir}/v2.cpp")
-    run_case("v3 alone (C++)" OK cxx "${work_dir}/v3.cpp")
-    run_case("v2 then v3 (C++)" "${_pair_error}" cxx "${work_dir}/v2v3.cpp")
-    run_case("v3 then v2 (C++)" "${_pair_error}" cxx "${work_dir}/v3v2.cpp")
+    # 3. the header alone and twice
+    run_case("header (C++)" OK cxx "${work_dir}/once.cpp")
+    run_case("header twice (C++)" OK cxx "${work_dir}/twice.cpp")
     if(_have_c)
-        run_case("v2 alone (C)" OK c "${work_dir}/v2.c")
-        run_case("v3 alone (C)" OK c "${work_dir}/v3.c")
-        run_case("v2 then v3 (C)" "${_pair_error}" c "${work_dir}/v2v3.c")
-        run_case("v3 then v2 (C)" "${_pair_error}" c "${work_dir}/v3v2.c")
+        run_case("header (C)" OK c "${work_dir}/once.c")
+        run_case("header twice (C)" OK c "${work_dir}/twice.c")
     else()
         message(WARNING "No C compiler: the C cases of bclibc_ffi_v3_header_compile are skipped")
     endif()

@@ -16,7 +16,7 @@
 #include "ffi_v3_harness.hpp"
 
 // The library's own core Error -> BCLIBCFFI_Error mapping (src/ffi, not installed): the tests below call the real function.
-#include "bclibc_ffi_v3_detail.hpp"
+#include "bclibc_ffi_detail.hpp"
 
 namespace v3t
 {
