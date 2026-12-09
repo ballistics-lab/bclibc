@@ -132,18 +132,24 @@ set_target_properties(bclibc_core PROPERTIES
 # ============================================================================
 # 2. Target: FFI wrapper (Shared Library)
 # ============================================================================
-# bclibc_ffi_v3.cpp: the ABI v3 side (layout table now; the engine API in later phases). It never includes the v2 header.
-add_library(bclibc_ffi SHARED
-    "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp"
-    "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi_v3.cpp")
+# bclibc_ffi.cpp: the whole C ABI (ABI v3, include/bclibc/ffi/bclibc_ffi.h): the 45 exported functions.
+add_library(bclibc_ffi SHARED "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp")
 
-# While both ABIs live in one library, the v2 and v3 headers declare types of the same names with different layouts (the
-# COEXISTENCE note of bclibc_ffi_v3.h). Under LTO, gcc compares those types across translation units and reports them as
-# One Definition Rule violations (-Wodr). The v3 unit is therefore kept out of LTO (it only calls into the core, so nothing
-# of its cost is lost); this goes away with the v2 API in phase 5.
-if(NOT MSVC)
-    set_source_files_properties("${BCLIBC_SRC_DIR}/ffi/bclibc_ffi_v3.cpp" PROPERTIES COMPILE_OPTIONS "-fno-lto")
-endif()
+# The shared-object version is the ABI version of the header (BCLIBCFFI_ABI_VERSION_*), not the git describe of the checkout:
+# libbclibc_ffi.so.3.0.0 with the soname libbclibc_ffi.so.3 (a library built from a 2.x checkout is still ABI 3).
+file(STRINGS "${BCLIBC_INCLUDE_DIR}/bclibc/ffi/bclibc_ffi.h" _abi_lines REGEX "^#define BCLIBCFFI_ABI_VERSION_(MAJOR|MINOR|PATCH)[ \t]+[0-9]+")
+foreach(_part MAJOR MINOR PATCH)
+    foreach(_line IN LISTS _abi_lines)
+        if(_line MATCHES "BCLIBCFFI_ABI_VERSION_${_part}[ \t]+([0-9]+)")
+            set(BCLIBC_FFI_ABI_${_part} "${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+    if(NOT DEFINED BCLIBC_FFI_ABI_${_part})
+        message(FATAL_ERROR "BCLIBCFFI_ABI_VERSION_${_part} not found in bclibc_ffi.h")
+    endif()
+endforeach()
+set(BCLIBC_FFI_SOVERSION "${BCLIBC_FFI_ABI_MAJOR}")
+set(BCLIBC_FFI_LIB_VERSION "${BCLIBC_FFI_ABI_MAJOR}.${BCLIBC_FFI_ABI_MINOR}.${BCLIBC_FFI_ABI_PATCH}")
 
 # Add generated folder to include paths for FFI
 target_include_directories(bclibc_ffi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -189,16 +195,16 @@ elseif(MACOS_BUILD)
     
     # Set version properties for macOS
     set_target_properties(bclibc_ffi PROPERTIES 
-        VERSION ${BCLIBC_VERSION_MAJOR}.${BCLIBC_VERSION_MINOR}.${BCLIBC_VERSION_PATCH}
-        SOVERSION ${BCLIBC_VERSION_MAJOR}
+        VERSION ${BCLIBC_FFI_LIB_VERSION}
+        SOVERSION ${BCLIBC_FFI_SOVERSION}
     )
 else()
     # Linux/Unix settings
     set_target_properties(bclibc_ffi PROPERTIES 
         PREFIX "lib"
         SUFFIX ".so"
-        VERSION ${BCLIBC_VERSION_MAJOR}.${BCLIBC_VERSION_MINOR}.${BCLIBC_VERSION_PATCH}
-        SOVERSION ${BCLIBC_VERSION_MAJOR}
+        VERSION ${BCLIBC_FFI_LIB_VERSION}
+        SOVERSION ${BCLIBC_FFI_SOVERSION}
     )
 endif()
 

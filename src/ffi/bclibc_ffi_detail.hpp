@@ -1,13 +1,11 @@
-// Internal helpers of the ABI v3 implementation (src/ffi/bclibc_ffi_v3.cpp): the error struct writer, the core Error ->
+// Internal helpers of the ABI v3 implementation (src/ffi/bclibc_ffi.cpp): the error struct writer, the core Error ->
 // BCLIBCFFI_Error mapping and the row conversions. They live in a header only so that tests/test_ffi_errors.cpp can call the
 // REAL mapping with synthetic core errors. This file is not installed, declares nothing extern "C", and its functions are
 // `inline` in namespace bclibcffi::detail: none is an exported symbol (the version script exports BCLIBCFFI_* only).
-//
-// Include the public v3 header first (it maps the four colliding names onto BCLIBCFFI_v3_* while v2 and v3 coexist).
-#ifndef BCLIBC_FFI_V3_DETAIL_HPP
-#define BCLIBC_FFI_V3_DETAIL_HPP
+#ifndef BCLIBC_FFI_DETAIL_HPP
+#define BCLIBC_FFI_DETAIL_HPP
 
-#include "bclibc/ffi/bclibc_ffi_v3.h"
+#include "bclibc/ffi/bclibc_ffi.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -181,4 +179,4 @@ namespace bclibcffi
     } // namespace detail
 } // namespace bclibcffi
 
-#endif // BCLIBC_FFI_V3_DETAIL_HPP
+#endif // BCLIBC_FFI_DETAIL_HPP

@@ -1,794 +1,1006 @@
-/**
- * bclibc_ffi.cpp
- *
- * Thin C++ wrapper that implements the bclibc_ffi.h C API.
- * Mirrors the structure of the WASM bindings (wasm/bindings.cpp):
- *   - PCHIP curve building from a flat drag table
- *   - Engine initialisation from BCLIBCFFI_ShotProps
- *   - BCLIBC_Result → error-code conversion (has_error()/is_ok()), never a caught exception
- */
-
+// The bclibc C ABI (ABI v3), the implementation of include/bclibc/ffi/bclibc_ffi.h.
+//
+// The layout table, the engine descriptor (lifecycle, state and the 12 operations, each a one-to-one call of the core
+// BCLIBC_BaseEngine method behind the opaque BCLIBCFFI_Engine), the dense trajectory, the span functions and the stateless
+// helpers: the 45 exported functions of the header.
 #include "bclibc/ffi/bclibc_ffi.h"
+#include "bclibc_ffi_detail.hpp"
 
-#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
-#include <cstdlib>
 #include <functional>
+#include <memory>
+#include <new>
 #include <type_traits>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "bclibc/base_types.hpp"
-#include "bclibc/traj_data.hpp"
-#include "bclibc/engine.hpp"
-#include "bclibc/exceptions.hpp"
-#include "bclibc/rk4.hpp"
-#include "bclibc/euler.hpp"
-#include "bclibc/velocity_verlet.hpp"
 #include "bclibc/cash_karp.hpp"
 #include "bclibc/dormand_prince.hpp"
+#include "bclibc/embedded_rk45.hpp"
+#include "bclibc/engine.hpp"
+#include "bclibc/euler.hpp"
+#include "bclibc/exceptions.hpp"
+#include "bclibc/rk4.hpp"
+#include "bclibc/traj_data.hpp"
 #include "bclibc/tsitouras.hpp"
-#include "bclibc/version.h" // This is the generated file
+#include "bclibc/velocity_verlet.hpp"
+#include "bclibc/version.h" // the generated file: BCLIBC_VERSION
+
+namespace
+{
+    // The table of BCLIBCFFI_get_layout: sizeof, then the offsetof of every member in declaration order, struct by
+    // struct, in the order of the plan's section 1.4. The header documents it; test_ffi_layout.c re-derives it with
+    // offsetof() in its own file and compares.
+#define BCLIBC_LAYOUT_SIZE(T) static_cast<int32_t>(sizeof(T)),
+#define BCLIBC_LAYOUT_OFF(T, m) static_cast<int32_t>(offsetof(T, m)),
+
+    constexpr int32_t kLayout[] = {
+        BCLIBC_LAYOUT_SIZE(BCLIBCFFI_BaseTrajData)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_BaseTrajData, time)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_BaseTrajData, px)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_BaseTrajData, py)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_BaseTrajData, pz)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_BaseTrajData, vx)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_BaseTrajData, vy)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_BaseTrajData, vz)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_BaseTrajData, mach)
+
+        BCLIBC_LAYOUT_SIZE(BCLIBCFFI_TrajectoryData)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, time)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, distance_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, velocity_fps)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, mach)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, height_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, slant_height_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, drop_angle_rad)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, windage_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, windage_angle_rad)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, slant_distance_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, angle_rad)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, density_ratio)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, drag)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, energy_ft_lb)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, ogw_lb)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, flag)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_TrajectoryData, reserved)
+
+        BCLIBC_LAYOUT_SIZE(BCLIBCFFI_Error)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Error, code)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Error, reserved0)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Error, message)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Error, f64_0)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Error, f64_1)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Error, f64_2)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Error, i32_0)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Error, reserved1)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Error, raw_data)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Error, full_data)
+
+        BCLIBC_LAYOUT_SIZE(BCLIBCFFI_Config)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Config, cStepMultiplier)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Config, cZeroFindingAccuracy)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Config, cMinimumVelocity)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Config, cMaximumDrop)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Config, cMaxIterations)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Config, reserved)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Config, cGravityConstant)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Config, cMinimumAltitude)
+
+        BCLIBC_LAYOUT_SIZE(BCLIBCFFI_Wind)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Wind, velocity_fps)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Wind, direction_from_rad)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Wind, until_distance_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Wind, max_distance_ft)
+
+        BCLIBC_LAYOUT_SIZE(BCLIBCFFI_Shot)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, bc)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, weight_grain)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, diameter_inch)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, length_inch)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, muzzle_velocity_fps)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, sight_height_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, twist_inch)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, temp_c)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, pressure_hpa)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, altitude_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, humidity)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, look_angle_rad)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, barrel_elevation_rad)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, barrel_azimuth_rad)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, cant_angle_rad)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, latitude_deg)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, azimuth_deg)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, calc_step)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, drag_table_size)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, wind_count)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, mach_data)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, cd_data)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_Shot, winds)
+
+        BCLIBC_LAYOUT_SIZE(BCLIBCFFI_MaxRangeResult)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_MaxRangeResult, max_range_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_MaxRangeResult, angle_at_max_rad)
+
+        BCLIBC_LAYOUT_SIZE(BCLIBCFFI_ZeroPointResult)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_ZeroPointResult, angle_rad)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_ZeroPointResult, point)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_ZeroPointResult, has_point)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_ZeroPointResult, reserved)
+
+        BCLIBC_LAYOUT_SIZE(BCLIBCFFI_ZeroInit)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_ZeroInit, status)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_ZeroInit, reserved)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_ZeroInit, look_angle_rad)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_ZeroInit, slant_range_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_ZeroInit, target_x_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_ZeroInit, target_y_ft)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_ZeroInit, start_height_ft)
+
+        BCLIBC_LAYOUT_SIZE(BCLIBCFFI_StepStats)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_StepStats, integration_step_count)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_StepStats, accepted)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_StepStats, rejected)
+        BCLIBC_LAYOUT_OFF(BCLIBCFFI_StepStats, reserved)};
+
+#undef BCLIBC_LAYOUT_SIZE
+#undef BCLIBC_LAYOUT_OFF
+
+    constexpr int32_t kLayoutCount = static_cast<int32_t>(sizeof(kLayout) / sizeof(kLayout[0]));
+    static_assert(kLayoutCount == BCLIBCFFI_LAYOUT_FIELD_COUNT,
+                  "BCLIBCFFI_LAYOUT_FIELD_COUNT in the header must equal the number of values of the table");
+} // namespace
 
 using namespace bclibc;
+using namespace bclibcffi::detail;
 
 // ============================================================================
-// Internal constants (same as WASM bindings)
+// The opaque handles
+//
+// BCLIBCFFI_Engine mirrors BCLIBC_BaseEngine (the core engine, whose config, shot and integrate function it holds) and
+// adds what the C ABI needs around it: the method value, the integrator of an adaptive method (the core engine only
+// holds a reference to it), a copy of its tolerances (the core has no getter), the two "has been set" flags that the
+// operations test, and the records buffers of `engine_integrate`. It is created on the heap, never copied or moved (the
+// engine holds a mutex and a reference into `integ`).
+//
+// BCLIBCFFI_TrajSeq is the dense trajectory (the `traj_seq_*` functions below); `engine_integrate` appends the accepted-step
+// stream to it in place. It holds the core BCLIBC_BaseTrajSeq and nothing else.
 // ============================================================================
+using BCLIBCFFI_AdaptiveIntegrator = std::variant<std::monostate, BCLIBC_CashKarpIntegrator, BCLIBC_DormandPrinceIntegrator,
+                                                  BCLIBC_TsitourasIntegrator>;
 
-static constexpr double APEX_IS_MAX_RANGE_RADIANS = 0.0003;
-static constexpr double ALLOWED_ZERO_ERROR_FEET = 1e-2;
-
-static BCLIBC_Result<BCLIBC_Curve> buildCurve(const BCLIBCFFI_DragPoint *dt, int n)
-{
-    if (n < 2)
-        return BCLIBC_Error{BCLIBC_InvalidArgumentError{"Drag table requires at least 2 points"}};
-
-    // 1. Prepare data (X and Y)
-    std::vector<double> x(n), y(n);
-    for (int i = 0; i < n; ++i)
-    {
-        x[i] = dt[i].Mach;
-        y[i] = dt[i].CD;
-    }
-
-    // 2. Call universal build func
-    return build_pchip_curve_from_arrays(x, y);
-}
-
-static BCLIBC_MachList buildMachList(const BCLIBCFFI_DragPoint *dt, int n)
-{
-    BCLIBC_MachList list;
-    list.reserve(static_cast<size_t>(n));
-    for (int i = 0; i < n; ++i)
-        list.push_back(dt[i].Mach);
-    return list;
-}
-
-// ============================================================================
-// Error helpers
-// ============================================================================
-
-static void clearError(BCLIBCFFI_Error *e)
-{
-    if (!e)
-        return;
-    e->code = BCLIBCFFI_OK;
-    e->message[0] = '\0';
-    e->f64_0 = e->f64_1 = e->f64_2 = 0.0;
-    e->i32_0 = 0;
-}
-
-static void setError(BCLIBCFFI_Error *e, BCLIBCFFI_Status code, const char *msg)
-{
-    if (!e)
-        return;
-    e->code = static_cast<int32_t>(code);
-    std::strncpy(e->message, msg, sizeof(e->message) - 1);
-    e->message[sizeof(e->message) - 1] = '\0';
-}
-
-// Maps a BCLIBC_Error (returned by BCLIBC_BaseEngine instead of thrown) to an FFI
-// status code, filling the per-kind diagnostic fields the same way the old
-// exception-class catch blocks used to.
-static int32_t setEngineError(BCLIBCFFI_Error *err, const BCLIBC_Error &error)
-{
-    int32_t code = BCLIBCFFI_ERR_GENERIC;
-    switch (error.kind())
-    {
-    case BCLIBC_Error::Kind::SolverOutOfRange:
-    {
-        const auto *e = error.payload<BCLIBC_SolverOutOfRangeError>();
-        if (err)
-        {
-            err->f64_0 = e->requested_distance_ft;
-            err->f64_1 = e->max_range_ft;
-            err->f64_2 = e->look_angle_rad;
-        }
-        code = BCLIBCFFI_ERR_OUT_OF_RANGE;
-        break;
-    }
-    case BCLIBC_Error::Kind::SolverZeroFinding:
-    {
-        const auto *e = error.payload<BCLIBC_SolverZeroFindingError>();
-        if (err)
-        {
-            err->f64_0 = e->zero_finding_error;
-            err->f64_1 = e->last_barrel_elevation_rad;
-            err->i32_0 = e->iterations_count;
-        }
-        code = BCLIBCFFI_ERR_ZERO_FINDING;
-        break;
-    }
-    case BCLIBC_Error::Kind::SolverInterception:
-        code = BCLIBCFFI_ERR_INTERCEPTION;
-        break;
-    case BCLIBC_Error::Kind::SolverRuntime:
-        code = BCLIBCFFI_ERR_SOLVER_RUNTIME;
-        break;
-    case BCLIBC_Error::Kind::OutOfRange:
-    {
-        const auto *e = error.payload<BCLIBC_OutOfRangeError>();
-        if (err)
-        {
-            err->f64_0 = e->requested;
-            err->f64_1 = e->minimum;
-            err->f64_2 = e->maximum;
-        }
-        code = BCLIBCFFI_ERR_OUT_OF_BOUNDS;
-        break;
-    }
-    case BCLIBC_Error::Kind::Domain:
-    {
-        const auto *e = error.payload<BCLIBC_DomainError>();
-        if (err)
-        {
-            err->f64_0 = e->lhs;
-            err->f64_1 = e->rhs;
-        }
-        code = BCLIBCFFI_ERR_DOMAIN;
-        break;
-    }
-    case BCLIBC_Error::Kind::InvalidArgument:
-        code = BCLIBCFFI_ERR_INVALID_ARGUMENT;
-        break;
-    case BCLIBC_Error::Kind::Logic:
-        code = BCLIBCFFI_ERR_LOGIC;
-        break;
-    case BCLIBC_Error::Kind::Runtime:
-        code = BCLIBCFFI_ERR_RUNTIME;
-        break;
-    }
-    setError(err, static_cast<BCLIBCFFI_Status>(code),
-             error.what());
-    return code;
-}
-
-// ============================================================================
-// Engine initialisation (mirrors WASM initEngine + shotPropsFromVal)
-// ============================================================================
-
-static double calcStep(BCLIBCFFI_IntegrationMethod m, double multiplier)
-{
-    switch (m)
-    {
-    case BCLIBCFFI_INTEGRATION_RK4:
-        return 0.0025 * multiplier;
-    case BCLIBCFFI_INTEGRATION_VELOCITY_VERLET:
-        // Velocity Verlet uses the 0.001 s base step of the Python and Cython engines
-        // (VelocityVerletIntegrationEngine.DEFAULT_TIME_STEP), not RK4's 0.0025 s.
-        return 0.001 * multiplier;
-    case BCLIBCFFI_INTEGRATION_CASH_KARP:
-        // This is the *base* step Cash-Karp starts from and can grow up to 64x
-        // (or shrink down to 1/64x) via its own adaptive error control -- same
-        // base as RK4's fixed step, not a separate tuning.
-        return 0.0025 * multiplier;
-    case BCLIBCFFI_INTEGRATION_DORMAND_PRINCE:
-        return 0.0025 * multiplier;
-    case BCLIBCFFI_INTEGRATION_TSITOURAS:
-        return 0.0025 * multiplier;
-    case BCLIBCFFI_INTEGRATION_EULER:
-        return 0.5 * multiplier;
-    default:
-        // Unrecognized/out-of-range method value: fall back to RK4, not
-        // Euler -- RK4 (enum value 0) is the library's documented default
-        // and the one a zero-initialized/default-constructed caller gets.
-        return 0.0025 * multiplier;
-    }
-}
-
-static BCLIBC_IntegrateCallable selectIntegrateFunc(BCLIBCFFI_IntegrationMethod m)
-{
-    switch (m)
-    {
-    case BCLIBCFFI_INTEGRATION_RK4:
-        return BCLIBC_IntegrateCallable(BCLIBC_integrateRK4);
-    case BCLIBCFFI_INTEGRATION_VELOCITY_VERLET:
-        return BCLIBC_IntegrateCallable(BCLIBC_integrateVELOCITY_VERLET);
-    case BCLIBCFFI_INTEGRATION_CASH_KARP:
-        return BCLIBC_IntegrateCallable(BCLIBC_integrateCashKarp);
-    case BCLIBCFFI_INTEGRATION_DORMAND_PRINCE:
-        return BCLIBC_IntegrateCallable(BCLIBC_integrateDormandPrince);
-    case BCLIBCFFI_INTEGRATION_TSITOURAS:
-        return BCLIBC_IntegrateCallable(BCLIBC_integrateTsitouras);
-    case BCLIBCFFI_INTEGRATION_EULER:
-        return BCLIBC_IntegrateCallable(BCLIBC_integrateEULER);
-    default:
-        // See calcStep's identical default: RK4, not Euler.
-        return BCLIBC_IntegrateCallable(BCLIBC_integrateRK4);
-    }
-}
-
-static int32_t initEngine(BCLIBC_BaseEngine &eng, const BCLIBCFFI_ShotProps *p, BCLIBCFFI_Error *err)
-{
-    BCLIBC_Config config(
-        p->config.cStepMultiplier,
-        p->config.cZeroFindingAccuracy,
-        p->config.cMinimumVelocity,
-        p->config.cMaximumDrop,
-        p->config.cMaxIterations,
-        p->config.cGravityConstant,
-        p->config.cMinimumAltitude);
-
-    BCLIBC_Atmosphere atmo(
-        p->atmo.t0, p->atmo.a0, p->atmo.p0,
-        p->atmo.mach, p->atmo.density_ratio, p->atmo.cLowestTempC);
-
-    BCLIBC_Coriolis coriolis(
-        p->coriolis.sin_lat, p->coriolis.cos_lat,
-        p->coriolis.sin_az, p->coriolis.cos_az,
-        p->coriolis.range_east, p->coriolis.range_north,
-        p->coriolis.cross_east, p->coriolis.cross_north,
-        p->coriolis.flat_fire_only,
-        p->coriolis.muzzle_velocity_fps);
-
-    BCLIBC_WindSock wind_sock;
-    for (int i = 0; i < p->wind_count; ++i)
-    {
-        wind_sock.push(BCLIBC_Wind(
-            p->winds[i].velocity_fps,
-            p->winds[i].direction_from_rad,
-            p->winds[i].until_distance_ft,
-            p->winds[i].max_distance_ft));
-    }
-    wind_sock.update_cache();
-
-    const auto curve_result = buildCurve(p->drag_table, p->drag_table_count);
-    if (has_error(curve_result))
-    {
-        const auto &error = curve_result.error();
-        return setEngineError(err, error);
-    }
-    eng.shot = BCLIBC_ShotProps(
-        p->bc,
-        p->look_angle_rad,
-        p->twist_inch,
-        p->length_inch,
-        p->diameter_inch,
-        p->weight_grain,
-        p->barrel_elevation_rad,
-        p->barrel_azimuth_rad,
-        p->sight_height_ft,
-        std::cos(p->cant_angle_rad),
-        std::sin(p->cant_angle_rad),
-        p->alt0_ft,
-        calcStep(p->method, p->config.cStepMultiplier),
-        p->muzzle_velocity_fps,
-        0.0, // stability_coefficient (computed lazily)
-        curve_result.value(),
-        buildMachList(p->drag_table, p->drag_table_count),
-        atmo,
-        coriolis,
-        wind_sock,
-        BCLIBC_TRAJ_FLAG_NONE);
-
-    eng.integrate_func = selectIntegrateFunc(p->method);
-    eng.config = config;
-    eng.gravity_vector = BCLIBC_V3dT(0.0, config.cGravityConstant, 0.0);
-    return BCLIBCFFI_OK;
-}
-
-// Builds and initialises the engine from a BCLIBCFFI_Shot (user-facing natural units).
-// mach_data/cd_data passed directly — same layout as BCLIBC_Shot, no copy needed.
-// Winds are copied to BCLIBC_Wind; lifetime covers the to_shot_props() call.
-static int32_t initEngineFromShot(BCLIBC_BaseEngine &eng, const BCLIBCFFI_Shot *s, BCLIBCFFI_Error *err)
-{
-    // Copy BCLIBCFFI_Wind → BCLIBC_Wind; lifetime covers to_shot_props() call.
-    std::vector<BCLIBC_Wind> winds_v;
-    winds_v.reserve(static_cast<size_t>(s->wind_count));
-    for (int i = 0; i < s->wind_count; ++i)
-        winds_v.emplace_back(
-            s->winds[i].velocity_fps,
-            s->winds[i].direction_from_rad,
-            s->winds[i].until_distance_ft,
-            s->winds[i].max_distance_ft);
-
-    BCLIBC_Shot shot;
-    shot.bc = s->bc;
-    shot.weight_grain = s->weight_grain;
-    shot.diameter_inch = s->diameter_inch;
-    shot.length_inch = s->length_inch;
-    shot.muzzle_velocity_fps = s->muzzle_velocity_fps;
-    shot.stability_coefficient = 0.0;
-    shot.sight_height_ft = s->sight_height_ft;
-    shot.twist_inch = s->twist_inch;
-    shot.temp_c = s->temp_c;
-    shot.pressure_hpa = s->pressure_hpa;
-    shot.altitude_ft = s->altitude_ft;
-    shot.humidity = s->humidity;
-    shot.mach_data = s->mach_data;
-    shot.cd_data = s->cd_data;
-    shot.drag_table_size = s->drag_table_size;
-    shot.winds = winds_v.empty() ? nullptr : winds_v.data();
-    shot.wind_count = s->wind_count;
-    shot.look_angle_rad = s->look_angle_rad;
-    shot.barrel_elevation_rad = s->barrel_elevation_rad;
-    shot.barrel_azimuth_rad = s->barrel_azimuth_rad;
-    shot.cant_angle_rad = s->cant_angle_rad;
-    shot.latitude_deg = s->latitude_deg;
-    shot.azimuth_deg = s->azimuth_deg;
-    shot.calc_step = calcStep(s->method, s->config.cStepMultiplier);
-
-    const auto props_result = shot.to_shot_props();
-    if (has_error(props_result))
-    {
-        const auto &error = props_result.error();
-        return setEngineError(err, error);
-    }
-    eng.shot = props_result.value();
-    eng.integrate_func = selectIntegrateFunc(s->method);
-    eng.config = BCLIBC_Config(
-        s->config.cStepMultiplier,
-        s->config.cZeroFindingAccuracy,
-        s->config.cMinimumVelocity,
-        s->config.cMaximumDrop,
-        s->config.cMaxIterations,
-        s->config.cGravityConstant,
-        s->config.cMinimumAltitude);
-    eng.gravity_vector = BCLIBC_V3dT(0.0, eng.config.cGravityConstant, 0.0);
-    return BCLIBCFFI_OK;
-}
-
-// ============================================================================
-// Output conversions
-// ============================================================================
-
-static void toC(const BCLIBC_TrajectoryData &s, BCLIBCFFI_TrajectoryData &d)
-{
-    d.time = s.time;
-    d.distance_ft = s.distance_ft;
-    d.velocity_fps = s.velocity_fps;
-    d.mach = s.mach;
-    d.height_ft = s.height_ft;
-    d.slant_height_ft = s.slant_height_ft;
-    d.drop_angle_rad = s.drop_angle_rad;
-    d.windage_ft = s.windage_ft;
-    d.windage_angle_rad = s.windage_angle_rad;
-    d.slant_distance_ft = s.slant_distance_ft;
-    d.angle_rad = s.angle_rad;
-    d.density_ratio = s.density_ratio;
-    d.drag = s.drag;
-    d.energy_ft_lb = s.energy_ft_lb;
-    d.ogw_lb = s.ogw_lb;
-    d.flag = static_cast<int32_t>(s.flag);
-}
-
-static BCLIBC_TrajectoryData fromC(const BCLIBCFFI_TrajectoryData &s)
-{
-    BCLIBC_TrajectoryData d;
-    d.time = s.time;
-    d.distance_ft = s.distance_ft;
-    d.velocity_fps = s.velocity_fps;
-    d.mach = s.mach;
-    d.height_ft = s.height_ft;
-    d.slant_height_ft = s.slant_height_ft;
-    d.drop_angle_rad = s.drop_angle_rad;
-    d.windage_ft = s.windage_ft;
-    d.windage_angle_rad = s.windage_angle_rad;
-    d.slant_distance_ft = s.slant_distance_ft;
-    d.angle_rad = s.angle_rad;
-    d.density_ratio = s.density_ratio;
-    d.drag = s.drag;
-    d.energy_ft_lb = s.energy_ft_lb;
-    d.ogw_lb = s.ogw_lb;
-    d.flag = static_cast<BCLIBC_TrajFlag>(s.flag);
-    return d;
-}
-
-static void toC(const BCLIBC_BaseTrajData &s, BCLIBCFFI_BaseTrajData &d)
-{
-    d.time = s.time;
-    d.px = s.px;
-    d.py = s.py;
-    d.pz = s.pz;
-    d.vx = s.vx;
-    d.vy = s.vy;
-    d.vz = s.vz;
-    d.mach = s.mach;
-}
-
-static void toC(const BCLIBC_ZeroPointResult &s, BCLIBCFFI_ZeroPointResult &d)
-{
-    d.angle_rad = s.angle_rad;
-    toC(s.point, d.point);
-}
-
-// ============================================================================
-// Error wrapper (replaces BCLIBCFFI_CATCH macro)
-// ============================================================================
-
-// Nothing in bclibc throws: every fallible call returns a Result, checked with has_error()/is_ok()
-// at its call site (see setEngineError above and the has_error() checks throughout this file).
-// This wrapper only clears *err before dispatch; it is kept so every entry point has one place to
-// change if that ever needs to do more. C++11 compatible: lambda with -> int32_t trailing return type.
-template <typename Func>
-static int32_t ffi_call(Func &&fn, BCLIBCFFI_Error *err) noexcept
-{
-    clearError(err);
-    return fn();
-}
-
-// ============================================================================
-// Adaptive integrators: one integrator per call, installed by reference
-// ============================================================================
-
-// Runs fn(eng, integrator) with a fresh stateful integrator at the given tolerances. The integrator is
-// installed as the engine's integrate_func by reference; its step counts are read by the caller.
-template <class Integ, class Fn>
-static int32_t runAdaptive(const BCLIBCFFI_Shot *shot, double rtol, double atol, BCLIBCFFI_Error *err, Fn &&fn)
-{
-    Integ integ;
-    const auto r = integ.set_relative_tolerance(rtol);
-    if (has_error(r)) return setEngineError(err, r.error());
-    const auto a = integ.set_absolute_tolerance(atol);
-    if (has_error(a)) return setEngineError(err, a.error());
-    BCLIBC_BaseEngine eng;
-    if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-    eng.integrate_func = BCLIBC_IntegrateCallable(std::ref(integ));
-    return fn(eng, integ);
-}
-
-template <class Fn>
-static int32_t dispatchAdaptive(int32_t method, const BCLIBCFFI_Shot *shot, double rtol, double atol,
-                                BCLIBCFFI_Error *err, Fn &&fn)
-{
-    switch (method)
-    {
-    case BCLIBCFFI_INTEGRATION_CASH_KARP:
-        return runAdaptive<BCLIBC_CashKarpIntegrator>(shot, rtol, atol, err, fn);
-    case BCLIBCFFI_INTEGRATION_DORMAND_PRINCE:
-        return runAdaptive<BCLIBC_DormandPrinceIntegrator>(shot, rtol, atol, err, fn);
-    case BCLIBCFFI_INTEGRATION_TSITOURAS:
-        return runAdaptive<BCLIBC_TsitourasIntegrator>(shot, rtol, atol, err, fn);
-    default:
-        setError(err, BCLIBCFFI_ERR_GENERIC, "adaptive method required (cash-karp, dormand-prince, tsitouras)");
-        return BCLIBCFFI_ERR_GENERIC;
-    }
-}
-
-// Writes the step counts of a finished (or failed) adaptive run to out_stats, when given.
-template <class Integ>
-static void storeStats(const Integ &integ, BCLIBCFFI_StepStats *out_stats)
-{
-    if (!out_stats) return;
-    int accepted = 0, rejected = 0;
-    integ.get_stats(accepted, rejected);
-    out_stats->accepted = accepted;
-    out_stats->rejected = rejected;
-}
-
-// Integrates on eng and writes the filtered records and (when want_dense != 0) the accepted-step stream to the
-// out_ pointers. Shared by the fixed-step and the adaptive entry points, so both return the same shapes.
-static int32_t writeIntegration(BCLIBC_BaseEngine &eng, const BCLIBCFFI_TrajectoryRequest *request,
-                                int32_t want_dense, BCLIBCFFI_TrajectoryData **out_records, int32_t *out_count,
-                                BCLIBCFFI_DenseStep **out_dense, int32_t *out_dense_count, int32_t *out_reason,
-                                BCLIBCFFI_Error *err)
-{
-    std::vector<BCLIBC_TrajectoryData> records;
-    BCLIBC_TerminationReason reason;
-    BCLIBC_BaseTrajSeq dense;
-    // Leave the outputs defined on failure so a caller that frees them unconditionally is safe.
-    *out_records = nullptr;
-    *out_count = 0;
-    *out_reason = 0;
-    const auto res = eng.integrate_filtered(
-        request->range_limit_ft, request->range_step_ft, request->time_step,
-        static_cast<BCLIBC_TrajFlag>(request->filter_flags),
-        records, reason, want_dense ? &dense : nullptr);
-    if (has_error(res)) return setEngineError(err, res.error());
-
-    const auto count = static_cast<int32_t>(records.size());
-    BCLIBCFFI_TrajectoryData *arr = nullptr;
-    if (count > 0)
-    {
-        arr = static_cast<BCLIBCFFI_TrajectoryData *>(
-            std::malloc(sizeof(BCLIBCFFI_TrajectoryData) * static_cast<size_t>(count)));
-        if (!arr)
-        {
-            setError(err, BCLIBCFFI_ERR_GENERIC, "Out of memory allocating trajectory");
-            return BCLIBCFFI_ERR_GENERIC;
-        }
-        for (int32_t i = 0; i < count; ++i) toC(records[i], arr[i]);
-    }
-    *out_records = arr;
-    *out_count = count;
-    *out_reason = static_cast<int32_t>(reason);
-
-    if (want_dense && out_dense)
-    {
-        const auto n = static_cast<int32_t>(dense.get_length());
-        BCLIBCFFI_DenseStep *darr = nullptr;
-        if (n > 0)
-        {
-            darr = static_cast<BCLIBCFFI_DenseStep *>(
-                std::malloc(sizeof(BCLIBCFFI_DenseStep) * static_cast<size_t>(n)));
-            if (!darr)
-            {
-                std::free(arr);
-                setError(err, BCLIBCFFI_ERR_GENERIC, "Out of memory allocating dense output");
-                return BCLIBCFFI_ERR_GENERIC;
-            }
-            for (int32_t i = 0; i < n; ++i)
-            {
-                const auto item = dense[i];
-                if (has_error(item))
-                {
-                    std::free(darr);
-                    std::free(arr);
-                    return setEngineError(err, item.error());
-                }
-                toC(item.value().get(), darr[i]);
-            }
-        }
-        *out_dense = darr;
-        *out_dense_count = n;
-    }
-    return BCLIBCFFI_OK;
-}
-
-static bool isAdaptiveMethod(int32_t method)
-{
-    return method == BCLIBCFFI_INTEGRATION_CASH_KARP || method == BCLIBCFFI_INTEGRATION_DORMAND_PRINCE ||
-           method == BCLIBCFFI_INTEGRATION_TSITOURAS;
-}
-
-// ============================================================================
-// Solver building blocks and dense-output helpers (shared by the fixed-step and adaptive entry points)
-// ============================================================================
-
-static BCLIBC_BaseTrajData fromC(const BCLIBCFFI_BaseTrajData &s)
-{
-    return BCLIBC_BaseTrajData(s.time, s.px, s.py, s.pz, s.vx, s.vy, s.vz, s.mach);
-}
-
-// Builds the engine for a fixed-step call (shot->method) and runs fn(eng).
-template <class Fn>
-static int32_t runFixed(const BCLIBCFFI_Shot *shot, BCLIBCFFI_Error *err, Fn &&fn)
+struct BCLIBCFFI_Engine
 {
     BCLIBC_BaseEngine eng;
-    if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-    return fn(eng);
-}
+    int32_t method;
+    BCLIBCFFI_AdaptiveIntegrator integ;
+    double rtol;
+    double atol;
+    bool has_config;
+    bool has_shot;
+    std::vector<BCLIBC_TrajectoryData> records;       // what the core fills
+    // The same rows in the ABI layout: what `out_records` points into. A plain array grown with the nothrow `new[]`, which
+    // does not zero the rows (a vector's resize would, and every row is written right after); the capacity is kept. A raw
+    // pointer, not a smart pointer or a vector (no standard template is instantiated over BCLIBCFFI_TrajectoryData).
+    BCLIBCFFI_TrajectoryData *records_c;
+    std::size_t records_c_capacity;
 
-static int32_t opErrorAtDistance(BCLIBC_BaseEngine &eng, double angle_rad, double x_ft, double y_ft,
-                                 double *out_error, BCLIBCFFI_BaseTrajData *out_hit, BCLIBCFFI_Error *err)
-{
-    BCLIBC_BaseTrajData hit;
-    const auto e = eng.error_at_distance(angle_rad, x_ft, y_ft, out_hit ? &hit : nullptr);
-    if (has_error(e)) return setEngineError(err, e.error());
-    *out_error = e.value();
-    if (out_hit) toC(hit, *out_hit);
-    return BCLIBCFFI_OK;
-}
+    BCLIBCFFI_Engine()
+        : method(BCLIBCFFI_INTEGRATION_NONE),
+          rtol(embedded_rk45_detail::default_tolerance),
+          atol(embedded_rk45_detail::default_tolerance),
+          has_config(false),
+          has_shot(false),
+          records_c(nullptr),
+          records_c_capacity(0)
+    {
+        // The core member has no initialiser: a fresh engine must read 0 from get_step_stats.
+        eng.integration_step_count = 0;
+    }
+    ~BCLIBCFFI_Engine() { delete[] records_c; }
+    BCLIBCFFI_Engine(const BCLIBCFFI_Engine &) = delete;
+    BCLIBCFFI_Engine &operator=(const BCLIBCFFI_Engine &) = delete;
+};
 
-static int32_t opRangeForAngle(BCLIBC_BaseEngine &eng, double angle_rad, double *out_range, BCLIBCFFI_Error *err)
-{
-    const auto range = eng.range_for_angle_checked(angle_rad);
-    if (has_error(range)) return setEngineError(err, range.error());
-    *out_range = range.value();
-    return BCLIBCFFI_OK;
-}
-
-static int32_t opZeroNewton(BCLIBC_BaseEngine &eng, double distance_ft, double *out_angle, BCLIBCFFI_Error *err)
-{
-    const auto angle = eng.zero_angle_newton(distance_ft, APEX_IS_MAX_RANGE_RADIANS, ALLOWED_ZERO_ERROR_FEET);
-    if (has_error(angle)) return setEngineError(err, angle.error());
-    *out_angle = angle.value();
-    return BCLIBCFFI_OK;
-}
-
-static int32_t opZeroInit(BCLIBC_BaseEngine &eng, double distance_ft, BCLIBCFFI_ZeroInit *out, BCLIBCFFI_Error *err)
-{
-    BCLIBC_ZeroInitialData data;
-    const auto r = eng.init_zero_calculation(distance_ft, APEX_IS_MAX_RANGE_RADIANS, ALLOWED_ZERO_ERROR_FEET, data);
-    if (has_error(r)) return setEngineError(err, r.error());
-    out->status = data.status == BCLIBC_ZeroInitialStatus::DONE ? BCLIBCFFI_ZERO_INIT_DONE
-                                                                : BCLIBCFFI_ZERO_INIT_CONTINUE;
-    out->reserved = 0;
-    out->look_angle_rad = data.look_angle_rad;
-    out->slant_range_ft = data.slant_range_ft;
-    out->target_x_ft = data.target_x_ft;
-    out->target_y_ft = data.target_y_ft;
-    out->start_height_ft = data.start_height_ft;
-    return BCLIBCFFI_OK;
-}
-
-// Copies a C array of dense steps into a sequence the interpolators can search.
-static BCLIBC_BaseTrajSeq denseSeq(const BCLIBCFFI_DenseStep *steps, int32_t count)
+struct BCLIBCFFI_TrajSeq
 {
     BCLIBC_BaseTrajSeq seq;
-    for (int32_t i = 0; i < count; ++i) seq.append(fromC(steps[i]));
-    return seq;
-}
+};
 
-// ============================================================================
-// Public C API
-// ============================================================================
+namespace
+{
+    // The header's enums travel as int32_t and are cast to the core's: the values are the same (test_ffi_enums.cpp pins
+    // every constant; the ones this file casts are pinned here as well, so a renumbering stops this file from building).
+    static_assert(static_cast<int>(BCLIBCFFI_INTERP_KEY_TIME) == static_cast<int>(BCLIBC_BaseTrajData_InterpKey::TIME) &&
+                      static_cast<int>(BCLIBCFFI_INTERP_KEY_VEL_Z) == static_cast<int>(BCLIBC_BaseTrajData_InterpKey::VEL_Z),
+                  "BaseTrajData interpolation keys");
+    static_assert(static_cast<int>(BCLIBCFFI_TRAJ_FLAG_ALL) == static_cast<int>(BCLIBC_TRAJ_FLAG_ALL) &&
+                      static_cast<int>(BCLIBCFFI_TRAJ_FLAG_MRT) == static_cast<int>(BCLIBC_TRAJ_FLAG_MRT) &&
+                      static_cast<int>(BCLIBCFFI_TRAJ_FLAG_RANGE) == static_cast<int>(BCLIBC_TRAJ_FLAG_RANGE),
+                  "trajectory flags");
+    static_assert(static_cast<int>(BCLIBCFFI_TRAJ_KEY_FLAG) == static_cast<int>(BCLIBC_TrajectoryData_InterpKey::FLAG) &&
+                      static_cast<int>(BCLIBCFFI_TRAJ_KEY_DISTANCE) == static_cast<int>(BCLIBC_TrajectoryData_InterpKey::DISTANCE) &&
+                      static_cast<int>(BCLIBCFFI_INTERP_PCHIP) == static_cast<int>(BCLIBC_InterpMethod::PCHIP) &&
+                      static_cast<int>(BCLIBCFFI_INTERP_LINEAR) == static_cast<int>(BCLIBC_InterpMethod::LINEAR),
+                  "trajectory-record interpolation keys and methods");
+    static_assert(static_cast<int>(BCLIBCFFI_TERM_HANDLER_REQUESTED_STOP) ==
+                      static_cast<int>(BCLIBC_TerminationReason::HANDLER_REQUESTED_STOP),
+                  "termination reasons");
+    static_assert(static_cast<int>(BCLIBCFFI_ZERO_INIT_DONE) == static_cast<int>(BCLIBC_ZeroInitialStatus::DONE) &&
+                      static_cast<int>(BCLIBCFFI_ZERO_INIT_CONTINUE) == static_cast<int>(BCLIBC_ZeroInitialStatus::CONTINUE),
+                  "zero-initialisation status");
+
+    // The valid bits of a trajectory-flag value, derived from the core's enum. The core's BCLIBC_TrajFlag has no fixed
+    // underlying type, so converting an int outside 0..63 to it is undefined behaviour: a flag value from the wrapper is
+    // masked with this first (unknown bits are ignored, documented in the header) and only then cast.
+    constexpr int32_t kTrajFlagMask = static_cast<int32_t>(BCLIBC_TRAJ_FLAG_ALL | BCLIBC_TRAJ_FLAG_MRT);
+    static_assert(kTrajFlagMask == 63 && (kTrajFlagMask & (kTrajFlagMask + 1)) == 0,
+                  "the valid trajectory-flag bits must be the contiguous low bits 0..5 (the enum's value range is 0..63)");
+
+    inline BCLIBC_TrajFlag to_core_flag(int32_t flag)
+    {
+        return static_cast<BCLIBC_TrajFlag>(flag & kTrajFlagMask);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Error struct helpers
+    //
+    // Every exit of a fallible function goes through `ok` or one of the `fail*` functions, so the error struct is written
+    // exactly once per call, with no clearing on entry. `ok` zeroes the WHOLE struct (reserved members, message bytes,
+    // raw_data and full_data included). A failure writes the code, the message (NUL-terminated, the tail zeroed) and the
+    // payload members its code uses, and zeroes every other member except raw_data / full_data, which only an INTERCEPTION
+    // writes (any other code leaves the caller's bytes). `err` may be NULL: the status is then the only report.
+    // ------------------------------------------------------------------------------------------------------------
+    constexpr double kDefaultTolerance = embedded_rk45_detail::default_tolerance;
+
+    inline int32_t ok(BCLIBCFFI_Error *err)
+    {
+        if (err != nullptr)
+            std::memset(err, 0, sizeof(*err));
+        return BCLIBCFFI_OK;
+    }
+
+    inline int32_t fail(BCLIBCFFI_Error *err, int32_t code, const char *msg)
+    {
+        if (err != nullptr)
+            begin_failure(*err, code, msg);
+        return code;
+    }
+
+    // The two texts that originate in this ABI (header, "Status codes"): `name` is the exported name without the
+    // BCLIBCFFI_ prefix, written as a string literal at the call site.
+#define BCLIBCFFI_FAIL_NULL(err, name) fail((err), BCLIBCFFI_ERR_INVALID_ARGUMENT, "BCLIBCFFI_" name ": NULL argument")
+#define BCLIBCFFI_FAIL_NOT_READY(err, name) fail((err), BCLIBCFFI_ERR_LOGIC, "BCLIBCFFI_" name ": call set_config/set_shot first")
+#define BCLIBCFFI_FAIL_REASON(err, code, name, reason) fail((err), (code), "BCLIBCFFI_" name ": " reason)
+
+    inline bool ready(const BCLIBCFFI_Engine *e)
+    {
+        return e->has_config && e->has_shot;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Conversions
+    // ------------------------------------------------------------------------------------------------------------
+    inline BCLIBC_BaseTrajData from_c(const BCLIBCFFI_BaseTrajData &s)
+    {
+        return BCLIBC_BaseTrajData(s.time, s.px, s.py, s.pz, s.vx, s.vy, s.vz, s.mach);
+    }
+
+    // A trajectory record in the ABI layout -> the core's: the 15 doubles are copied as one block (the layouts are pinned in
+    // bclibc_ffi_detail.hpp). The core row's flag is NONE: `interpolate` overwrites it with its `flag` argument, and the
+    // ABI value is not converted (an int outside 0..63 is not a valid value of the core's enum).
+    inline void from_c(const BCLIBCFFI_TrajectoryData &s, BCLIBC_TrajectoryData &d)
+    {
+        std::memcpy(&d, &s, kTrajRowDoubles);
+        d.flag = BCLIBC_TRAJ_FLAG_NONE;
+    }
+
+    // The dense steps. BCLIBC_BaseTrajData and BCLIBCFFI_BaseTrajData are the same eight doubles at the same offsets (pinned
+    // here), so a span of the one is read as a span of the other: this is what lets the span forms (X6) and `traj_seq_data`
+    // work in place, with no copy. The library never reads a caller's steps through the ABI type, only through the core type.
+    static_assert(sizeof(BCLIBC_BaseTrajData) == sizeof(BCLIBCFFI_BaseTrajData) && sizeof(BCLIBCFFI_BaseTrajData) == 8 * sizeof(double) &&
+                      alignof(BCLIBC_BaseTrajData) == alignof(BCLIBCFFI_BaseTrajData),
+                  "BaseTrajData: the core step and the ABI step are both eight doubles");
+    static_assert(std::is_standard_layout<BCLIBC_BaseTrajData>::value && std::is_trivially_copyable<BCLIBC_BaseTrajData>::value &&
+                      std::is_trivially_copyable<BCLIBCFFI_BaseTrajData>::value,
+                  "BaseTrajData steps are read in place");
+#define BCLIBC_STEP_OFF(m) \
+    static_assert(offsetof(BCLIBC_BaseTrajData, m) == offsetof(BCLIBCFFI_BaseTrajData, m), "BaseTrajData layout: " #m)
+    BCLIBC_STEP_OFF(time);
+    BCLIBC_STEP_OFF(px);
+    BCLIBC_STEP_OFF(py);
+    BCLIBC_STEP_OFF(pz);
+    BCLIBC_STEP_OFF(vx);
+    BCLIBC_STEP_OFF(vy);
+    BCLIBC_STEP_OFF(vz);
+    BCLIBC_STEP_OFF(mach);
+#undef BCLIBC_STEP_OFF
+
+    inline const BCLIBC_BaseTrajData *steps_core(const BCLIBCFFI_BaseTrajData *p)
+    {
+        return reinterpret_cast<const BCLIBC_BaseTrajData *>(p);
+    }
+    inline const BCLIBCFFI_BaseTrajData *steps_c(const BCLIBC_BaseTrajData *p)
+    {
+        return reinterpret_cast<const BCLIBCFFI_BaseTrajData *>(p);
+    }
+
+    // A BCLIBCFFI_BaseTrajInterpKey value (0..7).
+    inline bool valid_step_key(int32_t key)
+    {
+        return key >= BCLIBCFFI_INTERP_KEY_TIME && key <= BCLIBCFFI_INTERP_KEY_VEL_Z;
+    }
+
+    // A fast-path result (has_point == 0) has `point` written as ALL ZERO BYTES, the reserved member 0.
+    inline void to_c(const BCLIBC_ZeroPointResult &s, BCLIBCFFI_ZeroPointResult &d)
+    {
+        std::memset(&d, 0, sizeof(d));
+        d.angle_rad = s.angle_rad;
+        if (s.has_point)
+        {
+            bclibcffi::detail::to_c(s.point, d.point);
+            d.has_point = 1;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Methods
+    // ------------------------------------------------------------------------------------------------------------
+    inline bool is_adaptive(int32_t method)
+    {
+        return method == BCLIBCFFI_INTEGRATION_CASH_KARP || method == BCLIBCFFI_INTEGRATION_DORMAND_PRINCE ||
+               method == BCLIBCFFI_INTEGRATION_TSITOURAS;
+    }
+
+    // The method default of `Shot.calc_step` (before the multiplier); the method NONE takes the RK4 default.
+    inline double default_step(int32_t method)
+    {
+        switch (method)
+        {
+        case BCLIBCFFI_INTEGRATION_VELOCITY_VERLET:
+            return 0.001;
+        case BCLIBCFFI_INTEGRATION_EULER:
+            return 0.5;
+        default:
+            return 0.0025;
+        }
+    }
+} // namespace
 
 extern "C"
 {
-
-    const char *BCLIBCFFI_get_version()
+    const char *BCLIBCFFI_get_version(void)
     {
         return BCLIBC_VERSION;
     }
 
-    int32_t BCLIBCFFI_find_apex(
-        const BCLIBCFFI_ShotProps *props,
-        BCLIBCFFI_TrajectoryData *out,
-        BCLIBCFFI_Error *err)
+    int32_t BCLIBCFFI_get_layout(int32_t *out, int32_t out_len)
     {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngine(eng, props, err); status != BCLIBCFFI_OK) return status;
-            BCLIBC_BaseTrajData apex;
-            const auto apex_result = eng.find_apex(apex);
-            if (has_error(apex_result)) return setEngineError(err, apex_result.error());
-            auto traj_result = BCLIBC_TrajectoryData::from_base(eng.shot, apex, BCLIBC_TRAJ_FLAG_APEX);
-            if (has_error(traj_result))
-            {
-                const auto &error = traj_result.error();
-                return setEngineError(err, error);
-            }
-            toC(traj_result.value(), *out);
-            return BCLIBCFFI_OK; }, err);
+        if (out != nullptr)
+        {
+            const int32_t n = out_len < kLayoutCount ? out_len : kLayoutCount;
+            for (int32_t i = 0; i < n; ++i) // n <= 0 writes nothing
+                out[i] = kLayout[i];
+        }
+        return kLayoutCount;
     }
 
-    int32_t BCLIBCFFI_find_max_range(
-        const BCLIBCFFI_ShotProps *props,
-        double low_angle_deg,
-        double high_angle_deg,
-        BCLIBCFFI_MaxRangeResult *out,
-        BCLIBCFFI_Error *err)
+    // ============================================================================
+    // Engine lifecycle
+    // ============================================================================
+    int32_t BCLIBCFFI_engine_create(BCLIBCFFI_Engine **out, BCLIBCFFI_Error *err)
     {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngine(eng, props, err); status != BCLIBCFFI_OK) return status;
-            const auto max_range_result = eng.find_max_range(
-                low_angle_deg, high_angle_deg, APEX_IS_MAX_RANGE_RADIANS);
-            if (has_error(max_range_result)) return setEngineError(err, max_range_result.error());
-            const auto &r = max_range_result.value();
-            out->max_range_ft = r.max_range_ft;
-            out->angle_at_max_rad = r.angle_at_max_rad;
-            return BCLIBCFFI_OK; }, err);
+        if (out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_create");
+        *out = nullptr;
+        // No exceptions in this build: the nothrow form reports an allocation failure as NULL.
+        BCLIBCFFI_Engine *e = new (std::nothrow) BCLIBCFFI_Engine();
+        if (e == nullptr)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_RUNTIME, "engine_create", "out of memory");
+        *out = e;
+        return ok(err);
     }
 
-    int32_t BCLIBCFFI_find_zero_angle(
-        const BCLIBCFFI_ShotProps *props,
-        double distance_ft,
-        double *out_angle_rad,
-        BCLIBCFFI_Error *err)
+    void BCLIBCFFI_engine_destroy(BCLIBCFFI_Engine *eng)
     {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngine(eng, props, err); status != BCLIBCFFI_OK) return status;
-            const auto angle_result = eng.zero_angle_with_fallback(
-                distance_ft, APEX_IS_MAX_RANGE_RADIANS, ALLOWED_ZERO_ERROR_FEET);
-            if (has_error(angle_result)) return setEngineError(err, angle_result.error());
-            *out_angle_rad = angle_result.value();
-            return BCLIBCFFI_OK; }, err);
+        delete eng;
     }
 
-    BCLIBC_API int32_t BCLIBCFFI_find_zero_point(
-        const BCLIBCFFI_ShotProps *props,
-        double distance_ft,
-        BCLIBCFFI_ZeroPointResult *out,
-        BCLIBCFFI_Error *err)
+    int32_t BCLIBCFFI_engine_set_method(BCLIBCFFI_Engine *eng, int32_t method, BCLIBCFFI_Error *err)
     {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngine(eng, props, err); status != BCLIBCFFI_OK) return status;
-            const auto point_result = eng.zero_point_with_fallback(
-                distance_ft, APEX_IS_MAX_RANGE_RADIANS, ALLOWED_ZERO_ERROR_FEET);
-            if (has_error(point_result)) return setEngineError(err, point_result.error());
-            toC(point_result.value(), *out);
-            return BCLIBCFFI_OK; }, err);
+        if (eng == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_set_method");
+        switch (method)
+        {
+        case BCLIBCFFI_INTEGRATION_NONE:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable();
+            eng->integ.emplace<std::monostate>();
+            break;
+        case BCLIBCFFI_INTEGRATION_RK4:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(BCLIBC_integrateRK4);
+            eng->integ.emplace<std::monostate>();
+            break;
+        case BCLIBCFFI_INTEGRATION_EULER:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(BCLIBC_integrateEULER);
+            eng->integ.emplace<std::monostate>();
+            break;
+        case BCLIBCFFI_INTEGRATION_VELOCITY_VERLET:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(BCLIBC_integrateVELOCITY_VERLET);
+            eng->integ.emplace<std::monostate>();
+            break;
+        // An adaptive method builds a fresh integrator at the default tolerances, also when it is the method already
+        // set: the tolerances are reset (header, `set_method`).
+        case BCLIBCFFI_INTEGRATION_CASH_KARP:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(std::ref(eng->integ.emplace<BCLIBC_CashKarpIntegrator>()));
+            break;
+        case BCLIBCFFI_INTEGRATION_DORMAND_PRINCE:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(std::ref(eng->integ.emplace<BCLIBC_DormandPrinceIntegrator>()));
+            break;
+        case BCLIBCFFI_INTEGRATION_TSITOURAS:
+            eng->eng.integrate_func = BCLIBC_IntegrateCallable(std::ref(eng->integ.emplace<BCLIBC_TsitourasIntegrator>()));
+            break;
+        default:
+            // an unknown value leaves the engine unchanged
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_method", "unknown method");
+        }
+        eng->method = method;
+        eng->rtol = kDefaultTolerance;
+        eng->atol = kDefaultTolerance;
+        return ok(err);
     }
 
-    int32_t BCLIBCFFI_integrate(
-        const BCLIBCFFI_ShotProps *props,
-        const BCLIBCFFI_TrajectoryRequest *request,
-        BCLIBCFFI_TrajectoryData **out_records,
-        int32_t *out_count,
-        int32_t *out_reason,
-        BCLIBCFFI_Error *err)
+    int32_t BCLIBCFFI_engine_get_method(const BCLIBCFFI_Engine *eng)
     {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngine(eng, props, err); status != BCLIBCFFI_OK) return status;
+        return eng != nullptr ? eng->method : static_cast<int32_t>(BCLIBCFFI_INTEGRATION_NONE);
+    }
 
-            std::vector<BCLIBC_TrajectoryData> records;
-            BCLIBC_TerminationReason reason;
+    // ============================================================================
+    // Engine state
+    // ============================================================================
+    int32_t BCLIBCFFI_engine_set_config(BCLIBCFFI_Engine *eng, const BCLIBCFFI_Config *cfg, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || cfg == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_set_config");
+        // No validation here: the operations validate the gravity constant.
+        eng->eng.config = BCLIBC_Config(cfg->cStepMultiplier, cfg->cZeroFindingAccuracy, cfg->cMinimumVelocity,
+                                        cfg->cMaximumDrop, cfg->cMaxIterations, cfg->cGravityConstant,
+                                        cfg->cMinimumAltitude);
+        eng->eng.gravity_vector = BCLIBC_V3dT(0.0, cfg->cGravityConstant, 0.0);
+        eng->has_config = true;
+        return ok(err);
+    }
 
-            // Leave the outputs defined on failure so a caller that frees them unconditionally is safe.
+    int32_t BCLIBCFFI_engine_get_config(const BCLIBCFFI_Engine *eng, BCLIBCFFI_Config *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_get_config");
+        if (!eng->has_config)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_LOGIC, "engine_get_config", "no config set (call set_config first)");
+        const BCLIBC_Config &c = eng->eng.config;
+        out->cStepMultiplier = c.cStepMultiplier;
+        out->cZeroFindingAccuracy = c.cZeroFindingAccuracy;
+        out->cMinimumVelocity = c.cMinimumVelocity;
+        out->cMaximumDrop = c.cMaximumDrop;
+        out->cMaxIterations = c.cMaxIterations;
+        out->reserved = 0;
+        out->cGravityConstant = c.cGravityConstant;
+        out->cMinimumAltitude = c.cMinimumAltitude;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_set_shot(BCLIBCFFI_Engine *eng, const BCLIBCFFI_Shot *shot, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || shot == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_set_shot");
+        // The input contract, checked before the core is called (the core would read the arrays unchecked); a violation
+        // leaves the previous shot, and the aim it holds, untouched.
+        if (shot->drag_table_size < 2)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_shot",
+                                         "the drag table needs at least 2 points (drag_table_size < 2)");
+        if (shot->mach_data == nullptr || shot->cd_data == nullptr)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_shot",
+                                         "mach_data and cd_data must not be NULL");
+        if (shot->wind_count < 0)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_shot", "wind_count must not be negative");
+        if (shot->wind_count > 0 && shot->winds == nullptr)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_shot",
+                                         "winds must not be NULL when wind_count > 0");
+
+        // calc_step: > 0 is used as it is; <= 0 or NaN is resolved here, once, with the method and the config that are
+        // current now (the method NONE takes the RK4 default).
+        double calc_step = shot->calc_step;
+        if (!(calc_step > 0.0))
+        {
+            if (!eng->has_config)
+                return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_LOGIC, "engine_set_shot",
+                                             "a calc_step <= 0 or NaN needs set_config first (the method default times cStepMultiplier)");
+            calc_step = default_step(eng->method) * eng->eng.config.cStepMultiplier;
+        }
+
+        // BCLIBCFFI_Wind -> BCLIBC_Wind; the copy lives for the to_shot_props() call (the core copies it again into the shot).
+        std::vector<BCLIBC_Wind> winds;
+        winds.reserve(static_cast<std::size_t>(shot->wind_count));
+        for (int32_t i = 0; i < shot->wind_count; ++i)
+            winds.emplace_back(shot->winds[i].velocity_fps, shot->winds[i].direction_from_rad, shot->winds[i].until_distance_ft,
+                               shot->winds[i].max_distance_ft);
+
+        BCLIBC_Shot s;
+        s.bc = shot->bc;
+        s.weight_grain = shot->weight_grain;
+        s.diameter_inch = shot->diameter_inch;
+        s.length_inch = shot->length_inch;
+        s.muzzle_velocity_fps = shot->muzzle_velocity_fps;
+        s.stability_coefficient = 0.0; // the core computes the Miller coefficient itself
+        s.sight_height_ft = shot->sight_height_ft;
+        s.twist_inch = shot->twist_inch;
+        s.temp_c = shot->temp_c;
+        s.pressure_hpa = shot->pressure_hpa;
+        s.altitude_ft = shot->altitude_ft;
+        s.humidity = shot->humidity;
+        s.mach_data = shot->mach_data;
+        s.cd_data = shot->cd_data;
+        s.drag_table_size = shot->drag_table_size;
+        s.winds = winds.empty() ? nullptr : winds.data();
+        s.wind_count = shot->wind_count;
+        s.look_angle_rad = shot->look_angle_rad;
+        s.barrel_elevation_rad = shot->barrel_elevation_rad;
+        s.barrel_azimuth_rad = shot->barrel_azimuth_rad;
+        s.cant_angle_rad = shot->cant_angle_rad;
+        s.latitude_deg = shot->latitude_deg;
+        s.azimuth_deg = shot->azimuth_deg;
+        s.calc_step = calc_step;
+
+        auto props = s.to_shot_props();
+        if (has_error(props))
+            return fail_core(err, props.error()); // the previous shot is kept
+        eng->eng.shot = std::move(props.value());
+        eng->has_shot = true;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_set_tolerances(BCLIBCFFI_Engine *eng, double rtol, double atol, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_set_tolerances");
+        // rtol first, then atol, each validated by the core: an invalid rtol leaves both unchanged, an invalid atol leaves
+        // the rtol that was already set. The copy in the engine follows what the core accepted.
+        const auto apply = [&](auto &integrator) -> int32_t
+        {
+            const auto r = integrator.set_relative_tolerance(rtol);
+            if (has_error(r))
+                return fail_core(err, r.error());
+            eng->rtol = rtol;
+            const auto a = integrator.set_absolute_tolerance(atol);
+            if (has_error(a))
+                return fail_core(err, a.error());
+            eng->atol = atol;
+            return ok(err);
+        };
+        if (auto *p = std::get_if<BCLIBC_CashKarpIntegrator>(&eng->integ))
+            return apply(*p);
+        if (auto *p = std::get_if<BCLIBC_DormandPrinceIntegrator>(&eng->integ))
+            return apply(*p);
+        if (auto *p = std::get_if<BCLIBC_TsitourasIntegrator>(&eng->integ))
+            return apply(*p);
+        return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_set_tolerances",
+                                     "the method has no tolerances (adaptive methods only)");
+    }
+
+    int32_t BCLIBCFFI_engine_get_tolerances(const BCLIBCFFI_Engine *eng, double *rtol, double *atol, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || rtol == nullptr || atol == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_get_tolerances");
+        if (!is_adaptive(eng->method))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_get_tolerances",
+                                         "the method has no tolerances (adaptive methods only)");
+        *rtol = eng->rtol;
+        *atol = eng->atol;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_get_step_stats(const BCLIBCFFI_Engine *eng, BCLIBCFFI_StepStats *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_get_step_stats");
+        int accepted = 0, rejected = 0;
+        if (const auto *p = std::get_if<BCLIBC_CashKarpIntegrator>(&eng->integ))
+            p->get_stats(accepted, rejected);
+        else if (const auto *p2 = std::get_if<BCLIBC_DormandPrinceIntegrator>(&eng->integ))
+            p2->get_stats(accepted, rejected);
+        else if (const auto *p3 = std::get_if<BCLIBC_TsitourasIntegrator>(&eng->integ))
+            p3->get_stats(accepted, rejected);
+        out->integration_step_count = eng->eng.integration_step_count;
+        out->accepted = accepted;
+        out->rejected = rejected;
+        out->reserved = 0;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_trajectory_data_from_base(const BCLIBCFFI_Engine *eng, const BCLIBCFFI_BaseTrajData *raw,
+                                                       int32_t flag, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || raw == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_trajectory_data_from_base");
+        if (!eng->has_shot)
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_trajectory_data_from_base");
+        const auto r = BCLIBC_TrajectoryData::from_base(eng->eng.shot, from_c(*raw), to_core_flag(flag));
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(r.value(), *out);
+        return ok(err);
+    }
+
+    // ============================================================================
+    // Engine operations: the core engine method of the same name (`range_for_angle` is the core's
+    // `range_for_angle_checked`). Each tests, in this order: a NULL argument, a config and a shot (set), then the core
+    // runs and validates the gravity constant itself. The out-parameters are written only on success.
+    // ============================================================================
+    int32_t BCLIBCFFI_engine_integrate(BCLIBCFFI_Engine *eng, double range_limit_ft, double range_step_ft, double time_step,
+                                       int32_t filter_flags, BCLIBCFFI_TrajSeq *dense, const BCLIBCFFI_TrajectoryData **out_records,
+                                       int32_t *out_count, int32_t *out_reason, BCLIBCFFI_Error *err)
+    {
+        // First set to NULL / 0 / 0, so that a failure leaves them defined (also for a NULL engine).
+        if (out_records != nullptr)
             *out_records = nullptr;
+        if (out_count != nullptr)
             *out_count = 0;
+        if (out_reason != nullptr)
             *out_reason = 0;
-            const auto res = eng.integrate_filtered(
-                request->range_limit_ft,
-                request->range_step_ft,
-                request->time_step,
-                static_cast<BCLIBC_TrajFlag>(request->filter_flags),
-                records,
-                reason,
-                nullptr);
-            if (has_error(res)) return setEngineError(err, res.error());
-
-            auto count = static_cast<int32_t>(records.size());
-            BCLIBCFFI_TrajectoryData *arr = nullptr;
-            if (count > 0)
-            {
-                arr = static_cast<BCLIBCFFI_TrajectoryData *>(
-                    std::malloc(sizeof(BCLIBCFFI_TrajectoryData) * static_cast<size_t>(count)));
-                if (!arr)
-                {
-                    setError(err, BCLIBCFFI_ERR_GENERIC, "Out of memory allocating trajectory");
-                    return BCLIBCFFI_ERR_GENERIC;
-                }
-                for (int32_t i = 0; i < count; ++i)
-                    toC(records[i], arr[i]);
-            }
-
-            *out_records = arr;
-            *out_count = count;
-            *out_reason = static_cast<int32_t>(reason);
-            return BCLIBCFFI_OK; }, err);
+        if (eng == nullptr || out_records == nullptr || out_count == nullptr || out_reason == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_integrate");
+        // The rows of the previous integrate end here, whether this one succeeds or fails (the buffers are kept, not freed).
+        eng->records.clear();
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_integrate");
+        BCLIBC_TerminationReason reason = BCLIBC_TerminationReason::NO_TERMINATE;
+        const auto res = eng->eng.integrate_filtered(range_limit_ft, range_step_ft, time_step,
+                                                     to_core_flag(filter_flags), eng->records, reason,
+                                                     dense != nullptr ? &dense->seq : nullptr);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        const std::size_t n = eng->records.size();
+        if (n > eng->records_c_capacity)
+        {
+            // grow with slack; no exceptions in this build, so an allocation failure is the nothrow form's NULL
+            std::size_t cap = eng->records_c_capacity * 2;
+            if (cap < n)
+                cap = n;
+            BCLIBCFFI_TrajectoryData *rows = new (std::nothrow) BCLIBCFFI_TrajectoryData[cap];
+            if (rows == nullptr)
+                return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_RUNTIME, "engine_integrate", "out of memory");
+            delete[] eng->records_c;
+            eng->records_c = rows;
+            eng->records_c_capacity = cap;
+        }
+        for (std::size_t i = 0; i < n; ++i)
+            to_c(eng->records[i], eng->records_c[i]);
+        *out_records = n != 0 ? eng->records_c : nullptr;
+        *out_count = static_cast<int32_t>(n);
+        *out_reason = static_cast<int32_t>(reason);
+        return ok(err);
     }
 
-    void BCLIBCFFI_free_trajectory(BCLIBCFFI_TrajectoryData *records)
+    int32_t BCLIBCFFI_engine_integrate_at(BCLIBCFFI_Engine *eng, int32_t key, double target_value, BCLIBCFFI_BaseTrajData *raw_out,
+                                          BCLIBCFFI_TrajectoryData *full_out, BCLIBCFFI_Error *err)
     {
-        std::free(records);
+        if (eng == nullptr || raw_out == nullptr || full_out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_integrate_at");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_integrate_at");
+        // an argument of the core call, checked after the state like the gravity: NULL, state, then validation
+        if (key < BCLIBCFFI_INTERP_KEY_TIME || key > BCLIBCFFI_INTERP_KEY_VEL_Z)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "engine_integrate_at", "unknown key");
+        BCLIBC_BaseTrajData raw;
+        BCLIBC_TrajectoryData full;
+        const auto res = eng->eng.integrate_at(static_cast<BCLIBC_BaseTrajData_InterpKey>(key), target_value, raw, full);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        to_c(raw, *raw_out);
+        to_c(full, *full_out);
+        return ok(err);
     }
 
-    int32_t BCLIBCFFI_integrate_at(
-        const BCLIBCFFI_ShotProps *props,
-        int32_t key,
-        double target_value,
-        BCLIBCFFI_Interception *out,
-        BCLIBCFFI_Error *err)
+    int32_t BCLIBCFFI_engine_find_apex(BCLIBCFFI_Engine *eng, BCLIBCFFI_BaseTrajData *apex_out, BCLIBCFFI_Error *err)
     {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngine(eng, props, err); status != BCLIBCFFI_OK) return status;
-
-            BCLIBC_BaseTrajData raw;
-            BCLIBC_TrajectoryData full;
-            const auto integrate_at_result = eng.integrate_at(
-                static_cast<BCLIBC_BaseTrajData_InterpKey>(key),
-                target_value, raw, full);
-            if (has_error(integrate_at_result)) return setEngineError(err, integrate_at_result.error());
-
-            toC(raw, out->raw_data);
-            toC(full, out->full_data);
-            return BCLIBCFFI_OK; }, err);
+        if (eng == nullptr || apex_out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_find_apex");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_find_apex");
+        BCLIBC_BaseTrajData apex;
+        const auto res = eng->eng.find_apex(apex);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        to_c(apex, *apex_out);
+        return ok(err);
     }
 
+    int32_t BCLIBCFFI_engine_error_at_distance(BCLIBCFFI_Engine *eng, double angle_rad, double target_x_ft, double target_y_ft,
+                                               double *out_error_ft, BCLIBCFFI_BaseTrajData *hit_out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out_error_ft == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_error_at_distance");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_error_at_distance");
+        BCLIBC_BaseTrajData hit;
+        const auto res = eng->eng.error_at_distance(angle_rad, target_x_ft, target_y_ft, hit_out != nullptr ? &hit : nullptr);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        *out_error_ft = res.value();
+        if (hit_out != nullptr)
+            to_c(hit, *hit_out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_init_zero_calculation(BCLIBCFFI_Engine *eng, double distance_ft, double apex_is_max_range_rad,
+                                                   double allowed_zero_error_ft, BCLIBCFFI_ZeroInit *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_init_zero_calculation");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_init_zero_calculation");
+        BCLIBC_ZeroInitialData data;
+        const auto res = eng->eng.init_zero_calculation(distance_ft, apex_is_max_range_rad, allowed_zero_error_ft, data);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        out->status = data.status == BCLIBC_ZeroInitialStatus::DONE ? BCLIBCFFI_ZERO_INIT_DONE : BCLIBCFFI_ZERO_INIT_CONTINUE;
+        out->reserved = 0;
+        out->look_angle_rad = data.look_angle_rad;
+        out->slant_range_ft = data.slant_range_ft;
+        out->target_x_ft = data.target_x_ft;
+        out->target_y_ft = data.target_y_ft;
+        out->start_height_ft = data.start_height_ft;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_find_max_range(BCLIBCFFI_Engine *eng, double low_angle_deg, double high_angle_deg,
+                                            double apex_is_max_range_rad, BCLIBCFFI_MaxRangeResult *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_find_max_range");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_find_max_range");
+        const auto res = eng->eng.find_max_range(low_angle_deg, high_angle_deg, apex_is_max_range_rad);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        out->max_range_ft = res.value().max_range_ft;
+        out->angle_at_max_rad = res.value().angle_at_max_rad;
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_zero_angle_with_fallback(BCLIBCFFI_Engine *eng, double distance_ft, double apex_is_max_range_rad,
+                                                      double allowed_zero_error_ft, double *out_angle_rad, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out_angle_rad == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_zero_angle_with_fallback");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_zero_angle_with_fallback");
+        const auto res = eng->eng.zero_angle_with_fallback(distance_ft, apex_is_max_range_rad, allowed_zero_error_ft);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        *out_angle_rad = res.value();
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_zero_angle(BCLIBCFFI_Engine *eng, double distance_ft, double apex_is_max_range_rad,
+                                        double allowed_zero_error_ft, double *out_angle_rad, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out_angle_rad == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_zero_angle");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_zero_angle");
+        const auto res = eng->eng.zero_angle(distance_ft, apex_is_max_range_rad, allowed_zero_error_ft);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        *out_angle_rad = res.value();
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_find_zero_angle(BCLIBCFFI_Engine *eng, double distance_ft, int32_t lofted, double apex_is_max_range_rad,
+                                             double allowed_zero_error_ft, double *out_angle_rad, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out_angle_rad == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_find_zero_angle");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_find_zero_angle");
+        const auto res = eng->eng.find_zero_angle(distance_ft, lofted != 0 ? 1 : 0, apex_is_max_range_rad, allowed_zero_error_ft);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        *out_angle_rad = res.value();
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_zero_point_with_fallback(BCLIBCFFI_Engine *eng, double distance_ft, double apex_is_max_range_rad,
+                                                      double allowed_zero_error_ft, BCLIBCFFI_ZeroPointResult *out,
+                                                      BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_zero_point_with_fallback");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_zero_point_with_fallback");
+        const auto res = eng->eng.zero_point_with_fallback(distance_ft, apex_is_max_range_rad, allowed_zero_error_ft);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        to_c(res.value(), *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_find_zero_point(BCLIBCFFI_Engine *eng, double distance_ft, int32_t lofted, double apex_is_max_range_rad,
+                                             double allowed_zero_error_ft, BCLIBCFFI_ZeroPointResult *out, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_find_zero_point");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_find_zero_point");
+        const auto res = eng->eng.find_zero_point(distance_ft, lofted != 0 ? 1 : 0, apex_is_max_range_rad, allowed_zero_error_ft);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        to_c(res.value(), *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_engine_range_for_angle(BCLIBCFFI_Engine *eng, double angle_rad, double *out_slant_range_ft, BCLIBCFFI_Error *err)
+    {
+        if (eng == nullptr || out_slant_range_ft == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "engine_range_for_angle");
+        if (!ready(eng))
+            return BCLIBCFFI_FAIL_NOT_READY(err, "engine_range_for_angle");
+        const auto res = eng->eng.range_for_angle_checked(angle_rad);
+        if (has_error(res))
+            return fail_core(err, res.error());
+        *out_slant_range_ft = res.value();
+        return ok(err);
+    }
+    // ============================================================================
+    // Dense trajectory (phase 4): one call of the core's BCLIBC_BaseTrajSeq member per function; the span forms call the
+    // core's span free functions (BCLIBC_span_*) on the caller's steps in place (X6: nothing is copied or allocated).
+    // Order of the checks: a NULL argument, then a negative `count`, then an unknown key, then the core.
+    // ============================================================================
+    int32_t BCLIBCFFI_traj_seq_create(BCLIBCFFI_TrajSeq **out, BCLIBCFFI_Error *err)
+    {
+        if (out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_create");
+        *out = nullptr;
+        BCLIBCFFI_TrajSeq *s = new (std::nothrow) BCLIBCFFI_TrajSeq();
+        if (s == nullptr)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_RUNTIME, "traj_seq_create", "out of memory");
+        *out = s;
+        return ok(err);
+    }
+
+    void BCLIBCFFI_traj_seq_destroy(BCLIBCFFI_TrajSeq *seq)
+    {
+        delete seq;
+    }
+
+    int32_t BCLIBCFFI_traj_seq_append(BCLIBCFFI_TrajSeq *seq, const BCLIBCFFI_BaseTrajData *p, BCLIBCFFI_Error *err)
+    {
+        if (seq == nullptr || p == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_append");
+        seq->seq.append(from_c(*p)); // a growing vector: an allocation failure may terminate (header)
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_seq_length(const BCLIBCFFI_TrajSeq *seq)
+    {
+        return seq != nullptr ? static_cast<int32_t>(seq->seq.get_length()) : 0;
+    }
+
+    const BCLIBCFFI_BaseTrajData *BCLIBCFFI_traj_seq_data(const BCLIBCFFI_TrajSeq *seq, int32_t *out_count)
+    {
+        const int32_t n = BCLIBCFFI_traj_seq_length(seq);
+        if (out_count != nullptr)
+            *out_count = n;
+        // the pointer of an empty sequence is unspecified (header); NULL here
+        return n > 0 ? steps_c(seq->seq.data()) : nullptr;
+    }
+
+    int32_t BCLIBCFFI_traj_seq_get(const BCLIBCFFI_TrajSeq *seq, int32_t idx, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (seq == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_get");
+        const auto r = seq->seq[static_cast<ssize_t>(idx)];
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(r.value().get(), *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_seq_get_at(const BCLIBCFFI_TrajSeq *seq, int32_t key, double value, double start_from_time,
+                                      BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (seq == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_get_at");
+        if (!valid_step_key(key))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "traj_seq_get_at", "unknown key");
+        BCLIBC_BaseTrajData o;
+        const auto r = seq->seq.get_at(static_cast<BCLIBC_BaseTrajData_InterpKey>(key), value, start_from_time, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_seq_get_at_slant_height(const BCLIBCFFI_TrajSeq *seq, double look_angle_rad, double value,
+                                                   BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (seq == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_get_at_slant_height");
+        BCLIBC_BaseTrajData o;
+        const auto r = seq->seq.get_at_slant_height(look_angle_rad, value, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_seq_interpolate_at(const BCLIBCFFI_TrajSeq *seq, int32_t idx, int32_t key, double value,
+                                              BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (seq == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_seq_interpolate_at");
+        if (!valid_step_key(key))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "traj_seq_interpolate_at", "unknown key");
+        BCLIBC_BaseTrajData o;
+        // idx goes to the core as passed: it normalises a negative index once, and its OUT_OF_BOUNDS payload is that index
+        const auto r = seq->seq.interpolate_at(static_cast<ssize_t>(idx), static_cast<BCLIBC_BaseTrajData_InterpKey>(key), value, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_get_at(const BCLIBCFFI_BaseTrajData *steps, int32_t count, int32_t key, double value,
+                                  double start_from_time, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        // a negative count is not a length: the NULL-argument wording (header)
+        if (steps == nullptr || out == nullptr || count < 0)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_get_at");
+        if (!valid_step_key(key))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "traj_get_at", "unknown key");
+        BCLIBC_BaseTrajData o;
+        const auto r = BCLIBC_span_get_at(steps_core(steps), static_cast<ssize_t>(count), static_cast<BCLIBC_BaseTrajData_InterpKey>(key),
+                                          value, start_from_time, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_get_at_slant_height(const BCLIBCFFI_BaseTrajData *steps, int32_t count, double look_angle_rad, double value,
+                                               BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (steps == nullptr || out == nullptr || count < 0)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_get_at_slant_height");
+        BCLIBC_BaseTrajData o;
+        const auto r = BCLIBC_span_get_at_slant_height(steps_core(steps), static_cast<ssize_t>(count), look_angle_rad, value, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    int32_t BCLIBCFFI_traj_interpolate_at(const BCLIBCFFI_BaseTrajData *steps, int32_t count, int32_t idx, int32_t key, double value,
+                                          BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
+    {
+        if (steps == nullptr || out == nullptr || count < 0)
+            return BCLIBCFFI_FAIL_NULL(err, "traj_interpolate_at");
+        if (!valid_step_key(key))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "traj_interpolate_at", "unknown key");
+        BCLIBC_BaseTrajData o;
+        const auto r = BCLIBC_span_interpolate_at(steps_core(steps), static_cast<ssize_t>(count), static_cast<ssize_t>(idx),
+                                                  static_cast<BCLIBC_BaseTrajData_InterpKey>(key), value, o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
+    }
+
+    // ============================================================================
+    // Stateless helpers. The scalar ones return a value and take no error; `get_version` is the git describe of the build.
+    // ============================================================================
     double BCLIBCFFI_get_correction(double distance_ft, double offset_ft)
     {
         return BCLIBC_getCorrection(distance_ft, offset_ft);
@@ -816,871 +1028,52 @@ extern "C"
 
     int32_t BCLIBCFFI_interpolate_2pt(double x, double x0, double y0, double x1, double y1, double *out, BCLIBCFFI_Error *err)
     {
-        return ffi_call([&]() -> int32_t
-                        {
-            if (!out)
-            {
-                setError(err, BCLIBCFFI_ERR_GENERIC, "interpolate_2pt: a null output");
-                return BCLIBCFFI_ERR_GENERIC;
-            }
-            if (BCLIBC_interpolate2pt(x, x0, y0, x1, y1, *out) != BCLIBC_InterpStatus::SUCCESS)
-            {
-                setError(err, BCLIBCFFI_ERR_GENERIC, "Zero division error during interpolation");
-                return BCLIBCFFI_ERR_GENERIC;
-            }
-            return BCLIBCFFI_OK; },
-                        err);
+        if (out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "interpolate_2pt");
+        double r = 0.0;
+        // the core reports a status only: DOMAIN with no payload, the output untouched
+        if (BCLIBC_interpolate2pt(x, x0, y0, x1, y1, r) != BCLIBC_InterpStatus::SUCCESS)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_DOMAIN, "interpolate_2pt", "zero division (x0 == x1)");
+        *out = r;
+        return ok(err);
     }
 
-    int32_t BCLIBCFFI_interpolate_trajectory_data(
-        int32_t key,
-        double value,
-        const BCLIBCFFI_TrajectoryData *t0,
-        const BCLIBCFFI_TrajectoryData *t1,
-        const BCLIBCFFI_TrajectoryData *t2,
-        int32_t flag,
-        int32_t method,
-        BCLIBCFFI_TrajectoryData *out,
-        BCLIBCFFI_Error *err)
+    int32_t BCLIBCFFI_base_traj_interpolate(int32_t key, double value, const BCLIBCFFI_BaseTrajData *p0, const BCLIBCFFI_BaseTrajData *p1,
+                                            const BCLIBCFFI_BaseTrajData *p2, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
     {
-        return ffi_call([&]() -> int32_t
-                        {
-            if (!t0 || !t1 || !t2 || !out)
-            {
-                setError(err, BCLIBCFFI_ERR_GENERIC, "interpolate_trajectory_data: a null point");
-                return BCLIBCFFI_ERR_GENERIC;
-            }
-            if (key < 0 || key > static_cast<int32_t>(BCLIBC_TrajectoryData_InterpKey::FLAG))
-            {
-                setError(err, BCLIBCFFI_ERR_GENERIC, "interpolate_trajectory_data: unknown key");
-                return BCLIBCFFI_ERR_GENERIC;
-            }
-            if (method != 0 && method != 1)
-            {
-                setError(err, BCLIBCFFI_ERR_GENERIC, "interpolate_trajectory_data: unknown method");
-                return BCLIBCFFI_ERR_GENERIC;
-            }
-            const auto result = BCLIBC_TrajectoryData::interpolate(
-                static_cast<BCLIBC_TrajectoryData_InterpKey>(key),
-                value,
-                fromC(*t0),
-                fromC(*t1),
-                fromC(*t2),
-                static_cast<BCLIBC_TrajFlag>(flag),
-                static_cast<BCLIBC_InterpMethod>(method));
-            if (has_error(result))
-            {
-                return setEngineError(err, result.error());
-            }
-            toC(result.value(), *out);
-            return BCLIBCFFI_OK; },
-                        err);
+        if (p0 == nullptr || p1 == nullptr || p2 == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "base_traj_interpolate");
+        if (!valid_step_key(key))
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "base_traj_interpolate", "unknown key");
+        BCLIBC_BaseTrajData o;
+        const auto r = BCLIBC_BaseTrajData::interpolate(static_cast<BCLIBC_BaseTrajData_InterpKey>(key), value, from_c(*p0),
+                                                        from_c(*p1), from_c(*p2), o);
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(o, *out);
+        return ok(err);
     }
 
-    // ============================================================================
-    // BCLIBCFFI_Shot variants – all physics conversion in C++ via BCLIBC_Shot::to_shot_props()
-    // ============================================================================
-
-    int32_t BCLIBCFFI_find_apex_shot(
-        const BCLIBCFFI_Shot *shot,
-        BCLIBCFFI_TrajectoryData *out,
-        BCLIBCFFI_Error *err)
+    int32_t BCLIBCFFI_interpolate_trajectory_data(int32_t key, double value, const BCLIBCFFI_TrajectoryData *t0,
+                                                  const BCLIBCFFI_TrajectoryData *t1, const BCLIBCFFI_TrajectoryData *t2, int32_t flag,
+                                                  int32_t method, BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_Error *err)
     {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-            BCLIBC_BaseTrajData apex;
-            const auto apex_result = eng.find_apex(apex);
-            if (has_error(apex_result)) return setEngineError(err, apex_result.error());
-            auto traj_result = BCLIBC_TrajectoryData::from_base(eng.shot, apex, BCLIBC_TRAJ_FLAG_APEX);
-            if (has_error(traj_result))
-            {
-                const auto &error = traj_result.error();
-                return setEngineError(err, error);
-            }
-            toC(traj_result.value(), *out);
-            return BCLIBCFFI_OK; }, err);
+        if (t0 == nullptr || t1 == nullptr || t2 == nullptr || out == nullptr)
+            return BCLIBCFFI_FAIL_NULL(err, "interpolate_trajectory_data");
+        // 0..15: the key 15 (FLAG) is a valid value that the core cannot interpolate and answers with its own LOGIC text
+        if (key < BCLIBCFFI_TRAJ_KEY_TIME || key > BCLIBCFFI_TRAJ_KEY_FLAG)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "interpolate_trajectory_data", "unknown key");
+        if (method != BCLIBCFFI_INTERP_PCHIP && method != BCLIBCFFI_INTERP_LINEAR)
+            return BCLIBCFFI_FAIL_REASON(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "interpolate_trajectory_data", "unknown method");
+        BCLIBC_TrajectoryData a, b, c;
+        from_c(*t0, a);
+        from_c(*t1, b);
+        from_c(*t2, c);
+        const auto r = BCLIBC_TrajectoryData::interpolate(static_cast<BCLIBC_TrajectoryData_InterpKey>(key), value, a, b, c,
+                                                          to_core_flag(flag), static_cast<BCLIBC_InterpMethod>(method));
+        if (has_error(r))
+            return fail_core(err, r.error());
+        to_c(r.value(), *out);
+        return ok(err);
     }
-
-    int32_t BCLIBCFFI_find_max_range_shot(
-        const BCLIBCFFI_Shot *shot,
-        double low_angle_deg,
-        double high_angle_deg,
-        BCLIBCFFI_MaxRangeResult *out,
-        BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-            const auto max_range_result = eng.find_max_range(
-                low_angle_deg, high_angle_deg, APEX_IS_MAX_RANGE_RADIANS);
-            if (has_error(max_range_result)) return setEngineError(err, max_range_result.error());
-            const auto &r = max_range_result.value();
-            out->max_range_ft = r.max_range_ft;
-            out->angle_at_max_rad = r.angle_at_max_rad;
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    int32_t BCLIBCFFI_find_zero_angle_shot(
-        const BCLIBCFFI_Shot *shot,
-        double distance_ft,
-        double *out_angle_rad,
-        BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-            const auto angle_result = eng.zero_angle_with_fallback(
-                distance_ft, APEX_IS_MAX_RANGE_RADIANS, ALLOWED_ZERO_ERROR_FEET);
-            if (has_error(angle_result)) return setEngineError(err, angle_result.error());
-            *out_angle_rad = angle_result.value();
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    BCLIBC_API int32_t BCLIBCFFI_find_zero_point_shot(
-        const BCLIBCFFI_Shot *shot,
-        double distance_ft,
-        BCLIBCFFI_ZeroPointResult *out,
-        BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-            const auto point_result = eng.zero_point_with_fallback(
-                distance_ft, APEX_IS_MAX_RANGE_RADIANS, ALLOWED_ZERO_ERROR_FEET);
-            if (has_error(point_result)) return setEngineError(err, point_result.error());
-            toC(point_result.value(), *out);
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    int32_t BCLIBCFFI_integrate_shot(
-        const BCLIBCFFI_Shot *shot,
-        const BCLIBCFFI_TrajectoryRequest *request,
-        BCLIBCFFI_TrajectoryData **out_records,
-        int32_t *out_count,
-        int32_t *out_reason,
-        BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-
-            std::vector<BCLIBC_TrajectoryData> records;
-            BCLIBC_TerminationReason reason;
-
-            // Leave the outputs defined on failure so a caller that frees them unconditionally is safe.
-            *out_records = nullptr;
-            *out_count = 0;
-            *out_reason = 0;
-            const auto res = eng.integrate_filtered(
-                request->range_limit_ft,
-                request->range_step_ft,
-                request->time_step,
-                static_cast<BCLIBC_TrajFlag>(request->filter_flags),
-                records,
-                reason,
-                nullptr);
-            if (has_error(res)) return setEngineError(err, res.error());
-
-            auto count = static_cast<int32_t>(records.size());
-            BCLIBCFFI_TrajectoryData *arr = nullptr;
-            if (count > 0)
-            {
-                arr = static_cast<BCLIBCFFI_TrajectoryData *>(
-                    std::malloc(sizeof(BCLIBCFFI_TrajectoryData) * static_cast<size_t>(count)));
-                if (!arr)
-                {
-                    setError(err, BCLIBCFFI_ERR_GENERIC, "Out of memory allocating trajectory");
-                    return BCLIBCFFI_ERR_GENERIC;
-                }
-                for (int32_t i = 0; i < count; ++i)
-                    toC(records[i], arr[i]);
-            }
-
-            *out_records = arr;
-            *out_count = count;
-            *out_reason = static_cast<int32_t>(reason);
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    int32_t BCLIBCFFI_integrate_at_shot(
-        const BCLIBCFFI_Shot *shot,
-        int32_t key,
-        double target_value,
-        BCLIBCFFI_Interception *out,
-        BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-
-            BCLIBC_BaseTrajData raw;
-            BCLIBC_TrajectoryData full;
-            const auto integrate_at_result = eng.integrate_at(
-                static_cast<BCLIBC_BaseTrajData_InterpKey>(key),
-                target_value, raw, full);
-            if (has_error(integrate_at_result)) return setEngineError(err, integrate_at_result.error());
-
-            toC(raw, out->raw_data);
-            toC(full, out->full_data);
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    int32_t BCLIBCFFI_integrate_adaptive_shot(
-        const BCLIBCFFI_Shot *shot,
-        int32_t method,
-        double relative_tolerance,
-        double absolute_tolerance,
-        const BCLIBCFFI_TrajectoryRequest *request,
-        int32_t want_dense,
-        BCLIBCFFI_TrajectoryData **out_records,
-        int32_t *out_count,
-        BCLIBCFFI_DenseStep **out_dense,
-        int32_t *out_dense_count,
-        int32_t *out_reason,
-        BCLIBCFFI_StepStats *out_stats,
-        BCLIBCFFI_Error *err)
-    {
-        if (out_dense) *out_dense = nullptr;
-        if (out_dense_count) *out_dense_count = 0;
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              const int32_t st = writeIntegration(eng, request, want_dense, out_records, out_count,
-                                                                  out_dense, out_dense_count, out_reason, err);
-                              storeStats(integ, out_stats);
-                              return st; }); }, err);
-    }
-
-    int32_t BCLIBCFFI_integrate_dense_shot(
-        const BCLIBCFFI_Shot *shot,
-        const BCLIBCFFI_TrajectoryRequest *request,
-        int32_t want_dense,
-        BCLIBCFFI_TrajectoryData **out_records,
-        int32_t *out_count,
-        BCLIBCFFI_DenseStep **out_dense,
-        int32_t *out_dense_count,
-        int32_t *out_reason,
-        BCLIBCFFI_Error *err)
-    {
-        if (out_dense) *out_dense = nullptr;
-        if (out_dense_count) *out_dense_count = 0;
-        return ffi_call([&]() -> int32_t
-                        {
-            if (isAdaptiveMethod(shot->method))
-            {
-                setError(err, BCLIBCFFI_ERR_GENERIC, "adaptive method: use BCLIBCFFI_integrate_adaptive_shot");
-                return BCLIBCFFI_ERR_GENERIC;
-            }
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-            return writeIntegration(eng, request, want_dense, out_records, out_count, out_dense, out_dense_count,
-                                    out_reason, err); }, err);
-    }
-
-    int32_t BCLIBCFFI_integrate_dense_shot_stats(
-        const BCLIBCFFI_Shot *shot,
-        const BCLIBCFFI_TrajectoryRequest *request,
-        int32_t want_dense,
-        BCLIBCFFI_TrajectoryData **out_records,
-        int32_t *out_count,
-        BCLIBCFFI_DenseStep **out_dense,
-        int32_t *out_dense_count,
-        int32_t *out_reason,
-        BCLIBCFFI_StepStats *out_stats,
-        BCLIBCFFI_Error *err)
-    {
-        if (out_dense) *out_dense = nullptr;
-        if (out_dense_count) *out_dense_count = 0;
-        if (out_stats)
-        {
-            out_stats->accepted = 0;
-            out_stats->rejected = 0;
-        }
-        return ffi_call([&]() -> int32_t
-                        {
-            if (isAdaptiveMethod(shot->method))
-            {
-                setError(err, BCLIBCFFI_ERR_GENERIC, "adaptive method: use BCLIBCFFI_integrate_adaptive_shot");
-                return BCLIBCFFI_ERR_GENERIC;
-            }
-            BCLIBC_BaseEngine eng;
-            // the integrator sets the counter; a call that returns before it runs (Euler and Verlet with a non-positive
-            // step) must report 0, not an indeterminate value
-            eng.integration_step_count = 0;
-            if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-            const int32_t st = writeIntegration(eng, request, want_dense, out_records, out_count, out_dense,
-                                                out_dense_count, out_reason, err);
-            if (out_stats)
-            {
-                out_stats->accepted = eng.integration_step_count;
-                out_stats->rejected = 0;
-            }
-            return st; }, err);
-    }
-
-    void BCLIBCFFI_free_base_trajectory(BCLIBCFFI_DenseStep *steps)
-    {
-        std::free(steps);
-    }
-
-    int32_t BCLIBCFFI_find_zero_angle_adaptive_shot(
-        const BCLIBCFFI_Shot *shot, int32_t method, double relative_tolerance, double absolute_tolerance,
-        double distance_ft, double *out_angle_rad, BCLIBCFFI_StepStats *out_stats, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              const auto angle = eng.zero_angle_with_fallback(
-                                  distance_ft, APEX_IS_MAX_RANGE_RADIANS, ALLOWED_ZERO_ERROR_FEET);
-                              storeStats(integ, out_stats);
-                              if (has_error(angle)) return setEngineError(err, angle.error());
-                              *out_angle_rad = angle.value();
-                              return BCLIBCFFI_OK; }); }, err);
-    }
-
-    int32_t BCLIBCFFI_find_zero_point_adaptive_shot(
-        const BCLIBCFFI_Shot *shot, int32_t method, double relative_tolerance, double absolute_tolerance,
-        double distance_ft, BCLIBCFFI_ZeroPointResult *out, BCLIBCFFI_StepStats *out_stats, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              const auto point = eng.zero_point_with_fallback(
-                                  distance_ft, APEX_IS_MAX_RANGE_RADIANS, ALLOWED_ZERO_ERROR_FEET);
-                              storeStats(integ, out_stats);
-                              if (has_error(point)) return setEngineError(err, point.error());
-                              toC(point.value(), *out);
-                              return BCLIBCFFI_OK; }); }, err);
-    }
-
-    int32_t BCLIBCFFI_find_max_range_adaptive_shot(
-        const BCLIBCFFI_Shot *shot, int32_t method, double relative_tolerance, double absolute_tolerance,
-        double low_angle_deg, double high_angle_deg, BCLIBCFFI_MaxRangeResult *out,
-        BCLIBCFFI_StepStats *out_stats, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              const auto r = eng.find_max_range(low_angle_deg, high_angle_deg, APEX_IS_MAX_RANGE_RADIANS);
-                              storeStats(integ, out_stats);
-                              if (has_error(r)) return setEngineError(err, r.error());
-                              out->max_range_ft = r.value().max_range_ft;
-                              out->angle_at_max_rad = r.value().angle_at_max_rad;
-                              return BCLIBCFFI_OK; }); }, err);
-    }
-
-    int32_t BCLIBCFFI_find_apex_adaptive_shot(
-        const BCLIBCFFI_Shot *shot, int32_t method, double relative_tolerance, double absolute_tolerance,
-        BCLIBCFFI_TrajectoryData *out, BCLIBCFFI_StepStats *out_stats, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              BCLIBC_BaseTrajData apex;
-                              const auto apex_result = eng.find_apex(apex);
-                              storeStats(integ, out_stats);
-                              if (has_error(apex_result)) return setEngineError(err, apex_result.error());
-                              auto traj = BCLIBC_TrajectoryData::from_base(eng.shot, apex, BCLIBC_TRAJ_FLAG_APEX);
-                              if (has_error(traj))
-                              {
-                                  return setEngineError(err, traj.error());
-                              }
-                              toC(traj.value(), *out);
-                              return BCLIBCFFI_OK; }); }, err);
-    }
-
-    int32_t BCLIBCFFI_find_zero_angle_lofted_shot(
-        const BCLIBCFFI_Shot *shot, double distance_ft, int32_t lofted, double *out_angle_rad, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-            const auto angle = eng.find_zero_angle(distance_ft, lofted, APEX_IS_MAX_RANGE_RADIANS, ALLOWED_ZERO_ERROR_FEET);
-            if (has_error(angle)) return setEngineError(err, angle.error());
-            *out_angle_rad = angle.value();
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    int32_t BCLIBCFFI_find_zero_point_lofted_shot(
-        const BCLIBCFFI_Shot *shot, double distance_ft, int32_t lofted, BCLIBCFFI_ZeroPointResult *out,
-        BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            BCLIBC_BaseEngine eng;
-            if (const auto status = initEngineFromShot(eng, shot, err); status != BCLIBCFFI_OK) return status;
-            const auto point = eng.find_zero_point(distance_ft, lofted, APEX_IS_MAX_RANGE_RADIANS, ALLOWED_ZERO_ERROR_FEET);
-            if (has_error(point)) return setEngineError(err, point.error());
-            toC(point.value(), *out);
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    int32_t BCLIBCFFI_find_zero_angle_lofted_adaptive_shot(
-        const BCLIBCFFI_Shot *shot, int32_t method, double relative_tolerance, double absolute_tolerance,
-        double distance_ft, int32_t lofted, double *out_angle_rad, BCLIBCFFI_StepStats *out_stats, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              const auto angle = eng.find_zero_angle(distance_ft, lofted, APEX_IS_MAX_RANGE_RADIANS,
-                                                                     ALLOWED_ZERO_ERROR_FEET);
-                              storeStats(integ, out_stats);
-                              if (has_error(angle)) return setEngineError(err, angle.error());
-                              *out_angle_rad = angle.value();
-                              return BCLIBCFFI_OK; }); }, err);
-    }
-
-    int32_t BCLIBCFFI_find_zero_point_lofted_adaptive_shot(
-        const BCLIBCFFI_Shot *shot, int32_t method, double relative_tolerance, double absolute_tolerance,
-        double distance_ft, int32_t lofted, BCLIBCFFI_ZeroPointResult *out, BCLIBCFFI_StepStats *out_stats,
-        BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              const auto point = eng.find_zero_point(distance_ft, lofted, APEX_IS_MAX_RANGE_RADIANS,
-                                                                     ALLOWED_ZERO_ERROR_FEET);
-                              storeStats(integ, out_stats);
-                              if (has_error(point)) return setEngineError(err, point.error());
-                              toC(point.value(), *out);
-                              return BCLIBCFFI_OK; }); }, err);
-    }
-
-    int32_t BCLIBCFFI_integrate_at_adaptive_shot(
-        const BCLIBCFFI_Shot *shot, int32_t method, double relative_tolerance, double absolute_tolerance,
-        int32_t key, double target_value, BCLIBCFFI_Interception *out, BCLIBCFFI_StepStats *out_stats,
-        BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              BCLIBC_BaseTrajData raw;
-                              BCLIBC_TrajectoryData full;
-                              const auto result = eng.integrate_at(static_cast<BCLIBC_BaseTrajData_InterpKey>(key),
-                                                                   target_value, raw, full);
-                              storeStats(integ, out_stats);
-                              if (has_error(result)) return setEngineError(err, result.error());
-                              toC(raw, out->raw_data);
-                              toC(full, out->full_data);
-                              return BCLIBCFFI_OK; }); }, err);
-    }
-
-    // ------------------------------------------------------------------------
-    // Solver building blocks
-    // ------------------------------------------------------------------------
-
-    int32_t BCLIBCFFI_error_at_distance_shot(
-        const BCLIBCFFI_Shot *shot, double angle_rad, double target_x_ft, double target_y_ft, double *out_error_ft,
-        BCLIBCFFI_BaseTrajData *out_hit, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return runFixed(shot, err, [&](BCLIBC_BaseEngine &eng) -> int32_t
-                                          { return opErrorAtDistance(eng, angle_rad, target_x_ft, target_y_ft,
-                                                                     out_error_ft, out_hit, err); }); }, err);
-    }
-
-    int32_t BCLIBCFFI_error_at_distance_adaptive_shot(
-        const BCLIBCFFI_Shot *shot, int32_t method, double relative_tolerance, double absolute_tolerance,
-        double angle_rad, double target_x_ft, double target_y_ft, double *out_error_ft,
-        BCLIBCFFI_BaseTrajData *out_hit, BCLIBCFFI_StepStats *out_stats, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              const int32_t st = opErrorAtDistance(eng, angle_rad, target_x_ft, target_y_ft,
-                                                                   out_error_ft, out_hit, err);
-                              storeStats(integ, out_stats);
-                              return st; }); }, err);
-    }
-
-    int32_t BCLIBCFFI_range_for_angle_shot(
-        const BCLIBCFFI_Shot *shot, double angle_rad, double *out_slant_range_ft, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return runFixed(shot, err, [&](BCLIBC_BaseEngine &eng) -> int32_t
-                                          { return opRangeForAngle(eng, angle_rad, out_slant_range_ft, err); }); }, err);
-    }
-
-    int32_t BCLIBCFFI_range_for_angle_adaptive_shot(
-        const BCLIBCFFI_Shot *shot, int32_t method, double relative_tolerance, double absolute_tolerance,
-        double angle_rad, double *out_slant_range_ft, BCLIBCFFI_StepStats *out_stats, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              const int32_t st = opRangeForAngle(eng, angle_rad, out_slant_range_ft, err);
-                              storeStats(integ, out_stats);
-                              return st; }); }, err);
-    }
-
-    int32_t BCLIBCFFI_find_zero_angle_newton_shot(
-        const BCLIBCFFI_Shot *shot, double distance_ft, double *out_angle_rad, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return runFixed(shot, err, [&](BCLIBC_BaseEngine &eng) -> int32_t
-                                          { return opZeroNewton(eng, distance_ft, out_angle_rad, err); }); }, err);
-    }
-
-    int32_t BCLIBCFFI_find_zero_angle_newton_adaptive_shot(
-        const BCLIBCFFI_Shot *shot, int32_t method, double relative_tolerance, double absolute_tolerance,
-        double distance_ft, double *out_angle_rad, BCLIBCFFI_StepStats *out_stats, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              const int32_t st = opZeroNewton(eng, distance_ft, out_angle_rad, err);
-                              storeStats(integ, out_stats);
-                              return st; }); }, err);
-    }
-
-    int32_t BCLIBCFFI_zero_init_shot(
-        const BCLIBCFFI_Shot *shot, double distance_ft, BCLIBCFFI_ZeroInit *out, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return runFixed(shot, err, [&](BCLIBC_BaseEngine &eng) -> int32_t
-                                          { return opZeroInit(eng, distance_ft, out, err); }); }, err);
-    }
-
-    int32_t BCLIBCFFI_zero_init_adaptive_shot(
-        const BCLIBCFFI_Shot *shot, int32_t method, double relative_tolerance, double absolute_tolerance,
-        double distance_ft, BCLIBCFFI_ZeroInit *out, BCLIBCFFI_StepStats *out_stats, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return dispatchAdaptive(method, shot, relative_tolerance, absolute_tolerance, err,
-                                                  [&](BCLIBC_BaseEngine &eng, auto &integ) -> int32_t
-                                                  {
-                              const int32_t st = opZeroInit(eng, distance_ft, out, err);
-                              storeStats(integ, out_stats);
-                              return st; }); }, err);
-    }
-
-    // ------------------------------------------------------------------------
-    // Working with dense output
-    // ------------------------------------------------------------------------
-
-    int32_t BCLIBCFFI_dense_get_at(
-        const BCLIBCFFI_DenseStep *steps, int32_t count, int32_t key, double value, double start_from_time,
-        BCLIBCFFI_DenseStep *out, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            if (count < 0 || (!steps && count > 0))
-            {
-                setError(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "dense output: negative count or NULL steps");
-                return BCLIBCFFI_ERR_INVALID_ARGUMENT;
-            }
-            const BCLIBC_BaseTrajSeq seq = denseSeq(steps, count);
-            BCLIBC_BaseTrajData hit;
-            const auto r = seq.get_at(static_cast<BCLIBC_BaseTrajData_InterpKey>(key), value, start_from_time, hit);
-            if (has_error(r)) return setEngineError(err, r.error());
-            toC(hit, *out);
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    int32_t BCLIBCFFI_dense_get_at_slant_height(
-        const BCLIBCFFI_DenseStep *steps, int32_t count, double look_angle_rad, double value,
-        BCLIBCFFI_DenseStep *out, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            if (count < 0 || (!steps && count > 0))
-            {
-                setError(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "dense output: negative count or NULL steps");
-                return BCLIBCFFI_ERR_INVALID_ARGUMENT;
-            }
-            const BCLIBC_BaseTrajSeq seq = denseSeq(steps, count);
-            BCLIBC_BaseTrajData hit;
-            const auto r = seq.get_at_slant_height(look_angle_rad, value, hit);
-            if (has_error(r)) return setEngineError(err, r.error());
-            toC(hit, *out);
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    int32_t BCLIBCFFI_trajectory_data_from_step_shot(
-        const BCLIBCFFI_Shot *shot, const BCLIBCFFI_DenseStep *step, int32_t flag, BCLIBCFFI_TrajectoryData *out,
-        BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        { return runFixed(shot, err, [&](BCLIBC_BaseEngine &eng) -> int32_t
-                                          {
-            const auto traj = BCLIBC_TrajectoryData::from_base(eng.shot, fromC(*step), static_cast<BCLIBC_TrajFlag>(flag));
-            if (has_error(traj))
-            {
-                return setEngineError(err, traj.error());
-            }
-            toC(traj.value(), *out);
-            return BCLIBCFFI_OK; }); }, err);
-    }
-
-    // ------------------------------------------------------------------------
-    // Growable buffer of base trajectory points, interpolation over points
-    // ------------------------------------------------------------------------
-
-    static bool validKey(int32_t key)
-    {
-        return key >= BCLIBCFFI_INTERP_KEY_TIME && key <= BCLIBCFFI_INTERP_KEY_VEL_Z;
-    }
-
-    static int32_t failWith(BCLIBCFFI_Error *err, BCLIBCFFI_Status code, const char *msg)
-    {
-        setError(err, code, msg);
-        return code;
-    }
-
-    void BCLIBCFFI_base_traj_buf_free(BCLIBCFFI_BaseTrajBuf *buf)
-    {
-        if (!buf)
-            return;
-        std::free(buf->data);
-        buf->data = nullptr;
-        buf->count = 0;
-        buf->capacity = 0;
-    }
-
-    int32_t BCLIBCFFI_base_traj_buf_append(BCLIBCFFI_BaseTrajBuf *buf, const BCLIBCFFI_BaseTrajData *item, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            if (!buf || !item)
-                return failWith(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "NULL buffer or item");
-            if (buf->count == buf->capacity)
-            {
-                if (buf->capacity > INT32_MAX / 2)
-                    return failWith(err, BCLIBCFFI_ERR_RUNTIME, "Trajectory buffer is at its largest size");
-                const int32_t capacity = buf->capacity == 0 ? 64 : buf->capacity * 2;
-                void *grown = std::realloc(buf->data, static_cast<size_t>(capacity) * sizeof(BCLIBCFFI_BaseTrajData));
-                if (!grown)
-                    return failWith(err, BCLIBCFFI_ERR_RUNTIME, "Cannot grow the trajectory buffer: out of memory");
-                buf->data = static_cast<BCLIBCFFI_BaseTrajData *>(grown);
-                buf->capacity = capacity;
-            }
-            buf->data[buf->count++] = *item;
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    int32_t BCLIBCFFI_base_traj_interpolate(
-        int32_t key, double value, const BCLIBCFFI_BaseTrajData *p0, const BCLIBCFFI_BaseTrajData *p1,
-        const BCLIBCFFI_BaseTrajData *p2, BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            if (!p0 || !p1 || !p2 || !out)
-                return failWith(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "NULL point");
-            if (!validKey(key))
-                return failWith(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "Unknown interpolation key");
-            BCLIBC_BaseTrajData r;
-            const auto res = BCLIBC_BaseTrajData::interpolate(
-                static_cast<BCLIBC_BaseTrajData_InterpKey>(key), value, fromC(*p0), fromC(*p1), fromC(*p2), r);
-            if (has_error(res))
-                return setEngineError(err, res.error());
-            toC(r, *out);
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    int32_t BCLIBCFFI_base_traj_interpolate_at(
-        const BCLIBCFFI_BaseTrajData *steps, int32_t count, int64_t idx, int32_t key, double value,
-        BCLIBCFFI_BaseTrajData *out, BCLIBCFFI_Error *err)
-    {
-        return ffi_call([&]() -> int32_t
-                        {
-            if (!out || count < 0 || (!steps && count > 0))
-                return failWith(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "NULL output or steps, or a negative count");
-            if (!validKey(key))
-                return failWith(err, BCLIBCFFI_ERR_INVALID_ARGUMENT, "Unknown interpolation key");
-            // Only the three points around idx are read: the array is not copied (BCLIBC_BaseTrajSeq::interpolate_at
-            // does the same range check and the same interpolation on its own buffer).
-            if (idx < 0)
-                idx += count;
-            if (idx < 1 || idx >= static_cast<int64_t>(count) - 1)
-            {
-                const BCLIBC_Error e{BCLIBC_OutOfRangeError{
-                    "Index outside valid interpolation range [1, n-2]",
-                    static_cast<double>(idx), 1.0, static_cast<double>(count) - 2.0}};
-                return setEngineError(err, e);
-            }
-            const auto k = static_cast<BCLIBC_BaseTrajData_InterpKey>(key);
-            const BCLIBC_BaseTrajData p0 = fromC(steps[idx - 1]), p1 = fromC(steps[idx]), p2 = fromC(steps[idx + 1]);
-            const double x0 = p0[k], x1 = p1[k], x2 = p2[k];
-            if (x0 == x1 || x0 == x2 || x1 == x2)
-            {
-                const BCLIBC_Error e{BCLIBC_DomainError{"Duplicate key values: cannot interpolate", x0, x1}};
-                return setEngineError(err, e);
-            }
-            // Same interpolation as BCLIBC_BaseTrajSeq::interpolate_at: Hermite of the step that holds the value, the
-            // 3-point PCHIP when neither of the two steps does (the duplicate check above is the one of interpolate()).
-            BCLIBC_BaseTrajData r;
-            if (has_error(BCLIBC_BaseTrajData::interpolate(k, value, p0, p1, p2, r)))
-                return failWith(err, BCLIBCFFI_ERR_DOMAIN, "Duplicate key values: cannot interpolate");
-            toC(r, *out);
-            return BCLIBCFFI_OK; }, err);
-    }
-
-    // ============================================================================
-    // ABI layout introspection
-    //
-    // Fixed field order (must match the Dart-side reader in
-    // lib/ffi/bclibc_ffi_web.dart _Layout exactly):
-    //
-    //   [ sizeof(Config),      7 field offsets ]
-    //   [ sizeof(Wind),        4 field offsets ]
-    //   [ sizeof(Shot),       24 field offsets ]
-    //   [ sizeof(TrajectoryRequest), 4 field offsets ]
-    //   [ sizeof(TrajectoryData),   16 field offsets ]
-    //   [ sizeof(MaxRangeResult),    2 field offsets ]
-    //   [ sizeof(BaseTrajData),      8 field offsets ]
-    //   [ sizeof(Interception),      2 field offsets ]
-    //   [ sizeof(ZeroPointResult),   2 field offsets ]
-    //   [ sizeof(Error),             6 field offsets ]
-    //   [ sizeof(StepStats),         2 field offsets ]
-    //   [ sizeof(ZeroInit),          7 field offsets ]
-    //   [ sizeof(BaseTrajBuf),       3 field offsets ]
-    //
-    // Append-only: a struct added to the ABI goes at the end, so every offset keeps its place and a reader that
-    // knows the earlier ones only has to raise its expected count (BCLIBCFFI_get_layout() returns -1 when the
-    // buffer is too small, and a reader that checks the exact count must be updated with the library).
-    // ============================================================================
-
-    int32_t BCLIBCFFI_get_layout(int32_t *out, int32_t out_len)
-    {
-        int32_t vals[] = {
-            // Config
-            (int32_t)sizeof(BCLIBCFFI_Config),
-            (int32_t)offsetof(BCLIBCFFI_Config, cStepMultiplier),
-            (int32_t)offsetof(BCLIBCFFI_Config, cZeroFindingAccuracy),
-            (int32_t)offsetof(BCLIBCFFI_Config, cMinimumVelocity),
-            (int32_t)offsetof(BCLIBCFFI_Config, cMaximumDrop),
-            (int32_t)offsetof(BCLIBCFFI_Config, cMaxIterations),
-            (int32_t)offsetof(BCLIBCFFI_Config, cGravityConstant),
-            (int32_t)offsetof(BCLIBCFFI_Config, cMinimumAltitude),
-            // Wind
-            (int32_t)sizeof(BCLIBCFFI_Wind),
-            (int32_t)offsetof(BCLIBCFFI_Wind, velocity_fps),
-            (int32_t)offsetof(BCLIBCFFI_Wind, direction_from_rad),
-            (int32_t)offsetof(BCLIBCFFI_Wind, until_distance_ft),
-            (int32_t)offsetof(BCLIBCFFI_Wind, max_distance_ft),
-            // Shot
-            (int32_t)sizeof(BCLIBCFFI_Shot),
-            (int32_t)offsetof(BCLIBCFFI_Shot, bc),
-            (int32_t)offsetof(BCLIBCFFI_Shot, weight_grain),
-            (int32_t)offsetof(BCLIBCFFI_Shot, diameter_inch),
-            (int32_t)offsetof(BCLIBCFFI_Shot, length_inch),
-            (int32_t)offsetof(BCLIBCFFI_Shot, muzzle_velocity_fps),
-            (int32_t)offsetof(BCLIBCFFI_Shot, sight_height_ft),
-            (int32_t)offsetof(BCLIBCFFI_Shot, twist_inch),
-            (int32_t)offsetof(BCLIBCFFI_Shot, temp_c),
-            (int32_t)offsetof(BCLIBCFFI_Shot, pressure_hpa),
-            (int32_t)offsetof(BCLIBCFFI_Shot, altitude_ft),
-            (int32_t)offsetof(BCLIBCFFI_Shot, humidity),
-            (int32_t)offsetof(BCLIBCFFI_Shot, mach_data),
-            (int32_t)offsetof(BCLIBCFFI_Shot, cd_data),
-            (int32_t)offsetof(BCLIBCFFI_Shot, drag_table_size),
-            (int32_t)offsetof(BCLIBCFFI_Shot, winds),
-            (int32_t)offsetof(BCLIBCFFI_Shot, wind_count),
-            (int32_t)offsetof(BCLIBCFFI_Shot, look_angle_rad),
-            (int32_t)offsetof(BCLIBCFFI_Shot, barrel_elevation_rad),
-            (int32_t)offsetof(BCLIBCFFI_Shot, barrel_azimuth_rad),
-            (int32_t)offsetof(BCLIBCFFI_Shot, cant_angle_rad),
-            (int32_t)offsetof(BCLIBCFFI_Shot, latitude_deg),
-            (int32_t)offsetof(BCLIBCFFI_Shot, azimuth_deg),
-            (int32_t)offsetof(BCLIBCFFI_Shot, config),
-            (int32_t)offsetof(BCLIBCFFI_Shot, method),
-            // TrajectoryRequest
-            (int32_t)sizeof(BCLIBCFFI_TrajectoryRequest),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryRequest, range_limit_ft),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryRequest, range_step_ft),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryRequest, time_step),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryRequest, filter_flags),
-            // TrajectoryData
-            (int32_t)sizeof(BCLIBCFFI_TrajectoryData),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, time),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, distance_ft),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, velocity_fps),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, mach),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, height_ft),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, slant_height_ft),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, drop_angle_rad),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, windage_ft),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, windage_angle_rad),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, slant_distance_ft),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, angle_rad),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, density_ratio),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, drag),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, energy_ft_lb),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, ogw_lb),
-            (int32_t)offsetof(BCLIBCFFI_TrajectoryData, flag),
-            // MaxRangeResult
-            (int32_t)sizeof(BCLIBCFFI_MaxRangeResult),
-            (int32_t)offsetof(BCLIBCFFI_MaxRangeResult, max_range_ft),
-            (int32_t)offsetof(BCLIBCFFI_MaxRangeResult, angle_at_max_rad),
-            // BaseTrajData
-            (int32_t)sizeof(BCLIBCFFI_BaseTrajData),
-            (int32_t)offsetof(BCLIBCFFI_BaseTrajData, time),
-            (int32_t)offsetof(BCLIBCFFI_BaseTrajData, px),
-            (int32_t)offsetof(BCLIBCFFI_BaseTrajData, py),
-            (int32_t)offsetof(BCLIBCFFI_BaseTrajData, pz),
-            (int32_t)offsetof(BCLIBCFFI_BaseTrajData, vx),
-            (int32_t)offsetof(BCLIBCFFI_BaseTrajData, vy),
-            (int32_t)offsetof(BCLIBCFFI_BaseTrajData, vz),
-            (int32_t)offsetof(BCLIBCFFI_BaseTrajData, mach),
-            // Interception
-            (int32_t)sizeof(BCLIBCFFI_Interception),
-            (int32_t)offsetof(BCLIBCFFI_Interception, raw_data),
-            (int32_t)offsetof(BCLIBCFFI_Interception, full_data),
-            // ZeroPointResult
-            (int32_t)sizeof(BCLIBCFFI_ZeroPointResult),
-            (int32_t)offsetof(BCLIBCFFI_ZeroPointResult, angle_rad),
-            (int32_t)offsetof(BCLIBCFFI_ZeroPointResult, point),
-            // Error
-            (int32_t)sizeof(BCLIBCFFI_Error),
-            (int32_t)offsetof(BCLIBCFFI_Error, code),
-            (int32_t)offsetof(BCLIBCFFI_Error, message),
-            (int32_t)offsetof(BCLIBCFFI_Error, f64_0),
-            (int32_t)offsetof(BCLIBCFFI_Error, f64_1),
-            (int32_t)offsetof(BCLIBCFFI_Error, f64_2),
-            (int32_t)offsetof(BCLIBCFFI_Error, i32_0),
-            // StepStats
-            (int32_t)sizeof(BCLIBCFFI_StepStats),
-            (int32_t)offsetof(BCLIBCFFI_StepStats, accepted),
-            (int32_t)offsetof(BCLIBCFFI_StepStats, rejected),
-            // ZeroInit
-            (int32_t)sizeof(BCLIBCFFI_ZeroInit),
-            (int32_t)offsetof(BCLIBCFFI_ZeroInit, status),
-            (int32_t)offsetof(BCLIBCFFI_ZeroInit, reserved),
-            (int32_t)offsetof(BCLIBCFFI_ZeroInit, look_angle_rad),
-            (int32_t)offsetof(BCLIBCFFI_ZeroInit, slant_range_ft),
-            (int32_t)offsetof(BCLIBCFFI_ZeroInit, target_x_ft),
-            (int32_t)offsetof(BCLIBCFFI_ZeroInit, target_y_ft),
-            (int32_t)offsetof(BCLIBCFFI_ZeroInit, start_height_ft),
-            // BaseTrajBuf
-            (int32_t)sizeof(BCLIBCFFI_BaseTrajBuf),
-            (int32_t)offsetof(BCLIBCFFI_BaseTrajBuf, data),
-            (int32_t)offsetof(BCLIBCFFI_BaseTrajBuf, count),
-            (int32_t)offsetof(BCLIBCFFI_BaseTrajBuf, capacity),
-        };
-        constexpr int32_t count = (int32_t)(sizeof(vals) / sizeof(vals[0]));
-        if (out_len < count)
-            return -1;
-        std::memcpy(out, vals, sizeof(vals));
-        return count;
-    }
-
-} // extern "C"
+}

@@ -647,7 +647,7 @@ namespace bclibc
         // The ratio below divides by the base pressure, 0 / 0 = NaN for a vacuum, and the integrators would carry
         // that NaN for ever. (A NaN pressure is not a vacuum: it falls through and is stopped by the finite-state check
         // of the integration.) The speed of sound stays what the temperature gives, finite and positive.
-        // The raw atmosphere of the C ABI (BCLIBCFFI_ShotProps::atmo) takes p0 and density_ratio separately, so p0 <= 0
+        // A raw atmosphere (the core's BCLIBC_Atmosphere) takes p0 and density_ratio separately, so p0 <= 0
         // with a non-zero density ratio is constructible: the pressure decides, as in Python (pressure <= 0 -> density 0),
         // also within 30 ft of the base altitude.
         const bool vacuum = this->_p0 <= 0.0;
