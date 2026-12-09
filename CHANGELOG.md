@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (BREAKING: the C ABI)
+- **ABI v3 is the only C ABI.** The v2 interface is removed, and with it the `BCLIBCFFI_ShotProps` family (`BCLIBCFFI_ShotProps`, `BCLIBCFFI_Atmosphere`,
+  `BCLIBCFFI_Coriolis`, `BCLIBCFFI_DragPoint`, `BCLIBCFFI_Interception`, `BCLIBCFFI_TrajectoryRequest`, `BCLIBCFFI_BaseTrajBuf`, `BCLIBCFFI_DenseStep`), every
+  `BCLIBCFFI_*_shot` / `_adaptive_shot` / `_lofted_*` function, `BCLIBCFFI_integrate` and friends, `BCLIBCFFI_free_trajectory`, `BCLIBCFFI_free_base_trajectory`,
+  `BCLIBCFFI_dense_get_at*`, `BCLIBCFFI_base_traj_buf_*`, `BCLIBCFFI_trajectory_data_from_step_shot`, and the status `BCLIBCFFI_ERR_GENERIC` (5, now
+  reserved and never returned). Consumers move to the engine API of `include/bclibc/ffi/bclibc_ffi.h`: `BCLIBCFFI_engine_create`, `set_method`,
+  `set_config`, `set_shot`, the 12 operations, `BCLIBCFFI_TrajSeq` and the span functions (see "FFI API" in the README).
+- The v3 header is now `include/bclibc/ffi/bclibc_ffi.h` (`bclibc_ffi_v3.h` is gone; so are the `BCLIBC_FFI_V3_H` guard and the `BCLIBCFFI_V3_COEXIST` macros).
+  The four functions that were bound to `BCLIBCFFI_v3_get_layout`, `BCLIBCFFI_v3_base_traj_interpolate`, `BCLIBCFFI_v3_interpolate_2pt` and
+  `BCLIBCFFI_v3_interpolate_trajectory_data` while v2 existed are `BCLIBCFFI_get_layout`, `BCLIBCFFI_base_traj_interpolate`, `BCLIBCFFI_interpolate_2pt` and
+  `BCLIBCFFI_interpolate_trajectory_data`; a binding generated from the prefixed names is regenerated. The header content is otherwise as frozen in phase 2
+  (`BCLIBCFFI_ABI_VERSION_*` = 3.0.0).
+- The shared library exports exactly the 45 functions of the header (checked by the ctest `bclibc_ffi_exports`). `get_version` stays the git describe of the build; it
+  starts with the ABI version from the `v3.0.0` tag on.
+- The shared-object version is the ABI: `libbclibc_ffi.so.3` (soname) / `libbclibc_ffi.so.3.0.0`, taken from `BCLIBCFFI_ABI_VERSION_*` of the header, no longer from the
+  git describe of the checkout (it was `.so.2`). macOS and Windows names follow the same version properties.
+- The wasm bare module and `tests/wasm_parity/parity.py` build and check the v3 unit (the only unit).
+- `tiny_bclibc_find_zero_point` and `tiny_bclibc_find_zero_point_ridder` return `TINY_BCLIBC_ERR_RUNTIME` ("Zero-angle fast path did not evaluate a trajectory point") on the
+  two fast paths of the zero search (a distance below 0.01 ft, or inside the close-target cutoff), as bclibc's `find_zero_point` reports `has_point == 0` there; they used
+  to re-integrate and return a point. The angle entries are unchanged.
+
 ### Added
 - `tiny_bclibc_find_zero_angle_ridder` and `tiny_bclibc_find_zero_point_ridder`: the Ridder-only zero search of bclibc
   (`find_zero_angle_ridder`, `find_zero_point`) and Python (`find_zero_angle`, `find_zero_point`), without the Newton step. They run the
