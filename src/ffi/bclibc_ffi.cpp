@@ -294,7 +294,7 @@ namespace
     // ABI value is not converted (an int outside 0..63 is not a valid value of the core's enum).
     inline void from_c(const BCLIBCFFI_TrajectoryData &s, BCLIBC_TrajectoryData &d)
     {
-        std::memcpy(&d, &s, kTrajRowDoubles);
+        std::memcpy(static_cast<void *>(&d), static_cast<const void *>(&s), kTrajRowDoubles);
         d.flag = BCLIBC_TRAJ_FLAG_NONE;
     }
 

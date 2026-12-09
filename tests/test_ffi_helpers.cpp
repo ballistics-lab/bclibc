@@ -218,7 +218,7 @@ namespace v3t
     {
         Out o;
         bclibc::BCLIBC_BaseTrajData r;
-        std::memset(&r, 0, sizeof r);
+        std::memset(static_cast<void *>(&r), 0, sizeof r);
         const auto res = bclibc::BCLIBC_BaseTrajData::interpolate(ckey(key), v, to_core(p0), to_core(p1), to_core(p2), r);
         if (bclibc::has_error(res))
             fill_from_core(o, res.error());
@@ -369,8 +369,8 @@ namespace v3t
     static bclibc::BCLIBC_TrajectoryData to_core_row(const Traj &t)
     {
         bclibc::BCLIBC_TrajectoryData r;
-        std::memset(&r, 0, sizeof r);
-        std::memcpy(&r, &t, 15 * sizeof(double));
+        std::memset(static_cast<void *>(&r), 0, sizeof r);
+        std::memcpy(static_cast<void *>(&r), static_cast<const void *>(&t), 15 * sizeof(double));
         r.flag = static_cast<bclibc::BCLIBC_TrajFlag>(t.flag);
         return r;
     }
