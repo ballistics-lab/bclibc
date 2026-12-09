@@ -233,7 +233,11 @@ for (int i = 0; i < written; i++)
 Without this step the shot flies with 0° elevation.
 
 When the terminal trajectory point is also useful, `tiny_bclibc_find_zero_point`
-returns both the lower-arc angle and the point at the requested zero distance.
+returns both the lower-arc angle and the point at the requested zero distance. On the two fast paths of the zero
+search (a distance below 0.01 ft, or inside the close-target cutoff, twice the larger of the sight height and the
+calculation step) no shot is fired and there is no point: `tiny_bclibc_find_zero_point` and
+`tiny_bclibc_find_zero_point_ridder` then return `TINY_BCLIBC_ERR_RUNTIME` with the last error "Zero-angle fast path
+did not evaluate a trajectory point"; use `tiny_bclibc_find_zero_angle` for the angle there.
 
 ```c
 // Step 1 — find zero angle at 100 m (328.084 ft)
