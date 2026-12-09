@@ -2198,6 +2198,18 @@ static inline void tiny_bclibc__set_error(const char *msg)
         return tiny_bclibc__find_zero_angle_ridders(props, distance_ft, out_angle_rad);
     }
 
+    /* The two fast paths of the zero angle search (the target within the allowed zero error, and the target inside the
+     * close-target cutoff, 2 * max(|sight height|, calc_step)): the angle is a formula and no shot is fired, so there is no
+     * trajectory point. The point entries return TINY_BCLIBC_ERR_RUNTIME on them (bclibc's has_point == 0, the Python reference's
+     * "Zero-angle fast path did not evaluate a trajectory point"); the same two tests as in the angle searches. */
+    #define TINY_BCLIBC_FAST_PATH_MSG "Zero-angle fast path did not evaluate a trajectory point"
+    TINY_BCLIBC_INTERNAL int tiny_bclibc__zero_fast_path(const TINY_BCLIBC_ShotProps *props, real_t distance_ft)
+    {
+        const real_t sh = -props->cant_cosine * props->sight_height;
+        return TINY_BCLIBC_FABS(distance_ft) < REAL_C(1e-2) ||
+               TINY_BCLIBC_FABS(distance_ft) < REAL_C(2.0) * tiny_bclibc__fmax(TINY_BCLIBC_FABS(sh), props->calc_step);
+    }
+
     /* The terminal point of the shot fired with the solved angle: shared by find_zero_point and find_zero_point_ridder. */
     TINY_BCLIBC_INTERNAL int32_t tiny_bclibc__zero_point_at_angle(
         const TINY_BCLIBC_ShotProps *props,
@@ -2229,7 +2241,7 @@ static inline void tiny_bclibc__set_error(const char *msg)
         return TINY_BCLIBC_OK;
     }
 
-    /* ── find_zero_point — UNCHANGED ── */
+    /* ── find_zero_point (fails on the two fast paths, see tiny_bclibc__zero_fast_path) ── */
     TINY_BCLIBC_FUNC int32_t tiny_bclibc_find_zero_point(
         const TINY_BCLIBC_ShotProps *props,
         real_t distance_ft,
@@ -2241,6 +2253,11 @@ static inline void tiny_bclibc__set_error(const char *msg)
             return TINY_BCLIBC_ERR_INVALID_ARG;
         }
 
+        if (tiny_bclibc__zero_fast_path(props, distance_ft))
+        {
+            tiny_bclibc__set_error(TINY_BCLIBC_FAST_PATH_MSG);
+            return TINY_BCLIBC_ERR_RUNTIME;
+        }
         real_t angle_rad;
         int32_t rc = tiny_bclibc_find_zero_angle(props, distance_ft, &angle_rad);
         if (rc != TINY_BCLIBC_OK)
@@ -2276,6 +2293,11 @@ static inline void tiny_bclibc__set_error(const char *msg)
             return TINY_BCLIBC_ERR_INVALID_ARG;
         }
 
+        if (tiny_bclibc__zero_fast_path(props, distance_ft))
+        {
+            tiny_bclibc__set_error(TINY_BCLIBC_FAST_PATH_MSG);
+            return TINY_BCLIBC_ERR_RUNTIME;
+        }
         real_t angle_rad;
         int32_t rc = tiny_bclibc__find_zero_angle_ridders(props, distance_ft, &angle_rad);
         if (rc != TINY_BCLIBC_OK)

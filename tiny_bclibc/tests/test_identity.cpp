@@ -1153,6 +1153,75 @@ static bool test_ridder_only_entries()
     return ok;
 }
 
+// TB1: a point entry has no trajectory point to return on the two fast paths of the zero search (the target within the
+// allowed zero error, and the target inside the close-target cutoff 2 * max(|sight height|, calc_step)): the angle comes from
+// a formula and no shot is fired. bclibc's find_zero_point reports has_point == 0 there; tiny_bclibc_find_zero_point and
+// _ridder return TINY_BCLIBC_ERR_RUNTIME with last_error "Zero-angle fast path did not evaluate a trajectory point" (they used
+// to re-integrate and return a point). The angle entries still answer, and a target outside the cutoff still gets its point.
+static bool test_zero_point_fast_paths_fail()
+{
+    constexpr double kFt = 3.28084;
+    constexpr double APEX_MAX_RAD = 0.0003;
+    constexpr double ALLOWED_ERR = 1e-2;
+    const char *const kMsg = "Zero-angle fast path did not evaluate a trajectory point";
+    struct Case { const char *name; double dist_ft; bool fast; };
+    const Case cases[] = {
+        {"within the allowed zero error", 0.001, true},
+        {"inside the close cutoff", 0.5, true},
+        {"outside the close cutoff", 300.0 * kFt, false},
+    };
+
+    bool ok = true;
+    for (const Case &c : cases)
+    {
+        std::printf("\n=== zero point fast paths / %s ===\n", c.name);
+        bclibc::BCLIBC_BaseEngine bc_eng;
+        init_bclibc_engine(bc_eng, make_bclibc_shot_props(G7_BASIC::BARREL_EL_RAD, 0.3281));
+        auto bc_p = bc_eng.find_zero_point(c.dist_ft, 0, APEX_MAX_RAD, ALLOWED_ERR);
+        if (bclibc::has_error(bc_p) || bc_p.value().has_point == c.fast)
+        {
+            std::printf("FAIL: bclibc find_zero_point: expected has_point %d\n", c.fast ? 0 : 1);
+            ok = false;
+        }
+
+        TINY_BCLIBC_CurvePoint tb_curve[kG7TableSize];
+        TINY_BCLIBC_ShotProps tb_props;
+        if (make_tiny_bclibc_shot_props(&tb_props, tb_curve, G7_BASIC::BARREL_EL_RAD, 0.3281) != TINY_BCLIBC_OK)
+            return false;
+        for (int ridder = 0; ridder < 2; ++ridder)
+        {
+            TINY_BCLIBC_ZeroPointResult zp;
+            const int rc = ridder ? tiny_bclibc_find_zero_point_ridder(&tb_props, c.dist_ft, &zp)
+                                  : tiny_bclibc_find_zero_point(&tb_props, c.dist_ft, &zp);
+            const char *name = ridder ? "tiny_bclibc_find_zero_point_ridder" : "tiny_bclibc_find_zero_point";
+            std::printf("  %s: rc %d\n", name, rc);
+            if (c.fast)
+            {
+                if (rc != TINY_BCLIBC_ERR_RUNTIME || std::strcmp(tiny_bclibc_last_error(), kMsg) != 0)
+                {
+                    std::printf("FAIL: %s: expected ERR_RUNTIME (%d) with \"%s\", got %d \"%s\"\n", name,
+                                (int)TINY_BCLIBC_ERR_RUNTIME, kMsg, rc, tiny_bclibc_last_error());
+                    ok = false;
+                }
+            }
+            else if (rc != TINY_BCLIBC_OK)
+            {
+                std::printf("FAIL: %s: rc %d: %s\n", name, rc, tiny_bclibc_last_error());
+                ok = false;
+            }
+        }
+        // the angle entries are not affected
+        real_t a = 0;
+        if (tiny_bclibc_find_zero_angle(&tb_props, c.dist_ft, &a) != TINY_BCLIBC_OK ||
+            tiny_bclibc_find_zero_angle_ridder(&tb_props, c.dist_ft, &a) != TINY_BCLIBC_OK)
+        {
+            std::printf("FAIL: an angle entry fails\n");
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 // A vacuum (pressure 0) is drag-free flight in both engines, with the same rows, apex and maximum range, and the closed
 // form (the density ratio of the altitude was 0 / 0 = NaN and the integration never ended); a state that goes NaN (the
 // gravity) is an error in both, not a loop.
@@ -1469,6 +1538,7 @@ int main()
     all_pass &= test_downhill_max_range_and_ridder_zero();
     all_pass &= test_ridder_default_iterations_converge();
     all_pass &= test_ridder_only_entries();
+    all_pass &= test_zero_point_fast_paths_fail();
     all_pass &= test_downhill_no_hang();
     all_pass &= test_long_downhill_zero_point();
     all_pass &= test_vacuum_identity();
