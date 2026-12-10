@@ -72,7 +72,33 @@ jobs:
         run: |
           cmake -S . -B build/tests -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DBCLIBC_BUILD_TESTS=ON
           cmake --build build/tests --config ${{ matrix.build_type }} --parallel
-          ctest --test-dir build/tests -C ${{ matrix.build_type }} --output-on-failure --timeout 1800
+          ctest --test-dir build/tests -C ${{ matrix.build_type }} --output-on-failure --timeout 1800 --parallel "$(nproc)"
+
+      # valgrind on the C ABI (roadmap phase 6): the engine tests (the cases that only touch the ABI layer: lifecycle, set_*, errors,
+      # NULL arguments, outputs) and the create/destroy leak loops at 2 % of their iterations. Linux x86-64 Release only (an -O0
+      # Debug binary is several times slower under valgrind; the ASan job covers Debug). About 2 minutes in all. valgrind is not on
+      # the runner image: it is installed, and the step is skipped with a warning where that is impossible.
+      - name: valgrind (C ABI engine tests and leak loops)
+        if: matrix.os == 'ubuntu-latest' && matrix.build_type == 'Release'
+        run: |
+          if ! command -v valgrind >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends valgrind || true
+          fi
+          if ! command -v valgrind >/dev/null 2>&1; then
+            echo "::warning::valgrind is not available on this runner: the valgrind step is skipped"
+            exit 0
+          fi
+          VG="valgrind -q --error-exitcode=99 --leak-check=full --errors-for-leak-kinds=definite,indirect"
+          T=build/tests/tests
+          for filter in "has_point" "interception" "calc_step" "method NONE" "set_shot validation" "fresh engine" "set_method" \
+                        "tolerances" "config and step stats" "from_base" "NULL arguments" "err == NULL" "outputs, records buffer" \
+                        "flag mask" "zero point fast path bytes" "records NULL pair" "config values, gravity" \
+                        "failed first set_shot" "gravity" "range_for_angle (checked)"; do
+            echo "== test_ffi_engine cases: $filter"
+            $VG "$T/bclibc_test_ffi_engine" cases "$filter"
+          done
+          echo "== test_ffi_leak_loops (2 %)"
+          $VG "$T/bclibc_test_ffi_leak_loops" 2
 
       - name: tiny_bclibc identity test (same results as bclibc)
         run: |
@@ -111,6 +137,9 @@ jobs:
   sanitizers:
     name: ASan + UBSan
     runs-on: ubuntu-latest
+    # The job took 58 to 79 minutes on one thread before ctest ran in parallel (two single tests took 25 and 29 minutes of it, see the
+    # roadmap, phase 6); the limit makes a hang fail in an hour with its name instead of after the 6 hours of the default.
+    timeout-minutes: 60
     env:
       SANITIZE: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined
       ASAN_OPTIONS: detect_leaks=1
@@ -126,7 +155,11 @@ jobs:
           cmake -S . -B build/san -DCMAKE_BUILD_TYPE=Debug -DBCLIBC_BUILD_TESTS=ON \
             -DCMAKE_CXX_FLAGS="$SANITIZE" -DCMAKE_EXE_LINKER_FLAGS="$SANITIZE" -DCMAKE_SHARED_LINKER_FLAGS="$SANITIZE"
           cmake --build build/san -j"$(nproc)"
-          ctest --test-dir build/san --output-on-failure
+          # the C ABI consumers and the leak loops first (label c_abi, short): a leak or an overrun in the ABI fails the job early
+          ctest --test-dir build/san --output-on-failure --timeout 1800 -L c_abi
+          # the rest side by side: the long tests are split in parts (one ctest entry each) so that the job takes as long as its
+          # longest part, not the sum of them
+          ctest --test-dir build/san --output-on-failure --timeout 1800 --parallel "$(nproc)" -LE c_abi
 
       - name: tiny_bclibc identity test under ASan and UBSan
         run: |
