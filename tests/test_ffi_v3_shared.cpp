@@ -8,7 +8,15 @@
 
 #include "bclibc/ffi/bclibc_ffi.h"
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
 #endif
 
@@ -76,8 +84,8 @@ int main()
     int32_t lay[256];
     CHECK(BCLIBCFFI_get_layout(lay, 256) > 0);
 
-#if !defined(_WIN32)
-    // the 45 exported names (dlsym on POSIX); the exact set of the library is checked by bclibc_ffi_exports
+    // the 45 exported names (dlsym on POSIX, GetProcAddress on Windows); the exact set of the library is checked by
+    // bclibc_ffi_exports (Linux), its macOS form, and, on Windows, by the dllexport declarations of the header alone
     const char *names[] = {
         "BCLIBCFFI_get_version", "BCLIBCFFI_get_layout", "BCLIBCFFI_engine_create", "BCLIBCFFI_engine_destroy",
         "BCLIBCFFI_engine_set_method", "BCLIBCFFI_engine_get_method", "BCLIBCFFI_engine_set_config",
@@ -94,14 +102,22 @@ int main()
         "BCLIBCFFI_calculate_energy", "BCLIBCFFI_calculate_ogw", "BCLIBCFFI_hermite", "BCLIBCFFI_interpolate_3pt",
         "BCLIBCFFI_interpolate_2pt", "BCLIBCFFI_base_traj_interpolate", "BCLIBCFFI_interpolate_trajectory_data"};
     CHECK(sizeof names / sizeof names[0] == 45);
+#if defined(_WIN32)
+    // the DLL is loaded: the executable imports from it (the CMake target is named bclibc_ffi, no prefix, ".dll")
+    HMODULE dll = GetModuleHandleA("bclibc_ffi.dll");
+    CHECK(dll != nullptr);
+#endif
     for (const char *s : names)
     {
+#if defined(_WIN32)
+        const bool found = dll != nullptr && GetProcAddress(dll, s) != nullptr;
+#else
         const bool found = dlsym(RTLD_DEFAULT, s) != nullptr;
+#endif
         if (!found)
             std::fprintf(stderr, "symbol %s is not exported\n", s);
         CHECK(found);
     }
-#endif
     if (g_fail)
     {
         std::fprintf(stderr, "test_ffi_v3_shared: %d check(s) failed\n", g_fail);

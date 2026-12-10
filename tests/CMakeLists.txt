@@ -29,6 +29,19 @@ target_compile_features(bclibc_test_rk45_integrators PRIVATE cxx_std_17)
 
 add_test(NAME bclibc_test_rk45_integrators COMMAND bclibc_test_rk45_integrators)
 
+# The core assertions that the removed Python extension test harness made (ABI v3 plan Q4; roadmap phase 6): the per-Mach drag
+# coefficient (knots, 300 random points against an independent PCHIP evaluation, no overshoot, mach_list.size() ==
+# curve.size() + 1 for a built shot) and the density ratio / speed of sound of the atmosphere (ISA values, 7 altitudes of a
+# non-standard base, non-increasing density, the 30 ft shortcut, the temperature clamp, humidity). The core only, no ABI.
+foreach(_t test_core_drag_curve test_core_atmosphere)
+    add_executable(bclibc_${_t} ${_t}.cpp)
+    target_link_libraries(bclibc_${_t} PRIVATE bclibc_core)
+    target_include_directories(bclibc_${_t} PRIVATE "${BCLIBC_INCLUDE_DIR}" "${CMAKE_BINARY_DIR}/generated")
+    target_compile_features(bclibc_${_t} PRIVATE cxx_std_17)
+    add_test(NAME bclibc_${_t} COMMAND bclibc_${_t})
+    set_tests_properties(bclibc_${_t} PROPERTIES TIMEOUT 120)
+endforeach()
+
 # C ABI checks for the adaptive engine (status codes, per-call tolerances, stats, dense output), through the shared library and
 # the one-call helpers of ffi_shot_calls.hpp (ported from the v2 entry points, ABI v3 phase 5).
 add_executable(bclibc_test_ffi_adaptive
@@ -95,6 +108,59 @@ else()
     message(WARNING "No C compiler: bclibc_test_ffi_layout (the ABI v3 C99 layout test) is not built")
 endif()
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Pure C99 consumers of the C ABI (ABI v3 phase 6): C99 proper (-std=c99, no GNU extensions), -Wall -Wextra -pedantic -Werror
+# (/W4 /WX on MSVC), including nothing but bclibc/ffi/bclibc_ffi.h, linked by the C linker (no C++ runtime of their own).
+#   test_ffi_c99_consumer.c  the public surface end to end: engine, all six methods, searches, dense trajectory, error
+#                            paths with their messages. Built twice: against the shared library, and against the C ABI
+#                            translation unit and the core linked statically into the executable (C++ linker; the C
+#                            file is the same).
+#   test_ffi_leak_loops.c    create/destroy loops with failures in the middle (label `leak`: `ctest -L leak`); the ASan job of
+#                            CI and the valgrind step give the verdict, a plain run checks the statuses.
+# The C flags are per language (generator expression), so the C++ translation unit of the static variant is not affected.
+# ---------------------------------------------------------------------------------------------------------------------
+if(CMAKE_C_COMPILER)
+    function(bclibc_c99_consumer target)
+        set_target_properties(${target} PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+        target_include_directories(${target} PRIVATE "${BCLIBC_INCLUDE_DIR}")
+        if(MSVC)
+            target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C>:/W4> $<$<COMPILE_LANGUAGE:C>:/WX>)
+        else()
+            target_compile_options(${target} PRIVATE
+                $<$<COMPILE_LANGUAGE:C>:-Wall> $<$<COMPILE_LANGUAGE:C>:-Wextra> $<$<COMPILE_LANGUAGE:C>:-pedantic>
+                $<$<COMPILE_LANGUAGE:C>:-Werror>)
+            target_link_libraries(${target} PRIVATE m)
+        endif()
+    endfunction()
+
+    add_executable(bclibc_test_ffi_c99_consumer test_ffi_c99_consumer.c)
+    target_link_libraries(bclibc_test_ffi_c99_consumer PRIVATE bclibc_ffi)
+    bclibc_c99_consumer(bclibc_test_ffi_c99_consumer)
+    add_test(NAME bclibc_test_ffi_c99_consumer COMMAND bclibc_test_ffi_c99_consumer)
+    set_tests_properties(bclibc_test_ffi_c99_consumer PROPERTIES TIMEOUT 600 LABELS "c_abi")
+
+    # The same C file with the library statically in the executable (one copy of the core, as the C++ ABI tests).
+    add_executable(bclibc_test_ffi_c99_consumer_static
+        test_ffi_c99_consumer.c
+        "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp"
+    )
+    target_link_libraries(bclibc_test_ffi_c99_consumer_static PRIVATE bclibc_core)
+    target_include_directories(bclibc_test_ffi_c99_consumer_static PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    target_compile_features(bclibc_test_ffi_c99_consumer_static PRIVATE cxx_std_17)
+    set_target_properties(bclibc_test_ffi_c99_consumer_static PROPERTIES LINKER_LANGUAGE CXX)
+    bclibc_c99_consumer(bclibc_test_ffi_c99_consumer_static)
+    add_test(NAME bclibc_test_ffi_c99_consumer_static COMMAND bclibc_test_ffi_c99_consumer_static)
+    set_tests_properties(bclibc_test_ffi_c99_consumer_static PROPERTIES TIMEOUT 600 LABELS "c_abi")
+
+    add_executable(bclibc_test_ffi_leak_loops test_ffi_leak_loops.c)
+    target_link_libraries(bclibc_test_ffi_leak_loops PRIVATE bclibc_ffi)
+    bclibc_c99_consumer(bclibc_test_ffi_leak_loops)
+    add_test(NAME bclibc_test_ffi_leak_loops COMMAND bclibc_test_ffi_leak_loops)
+    set_tests_properties(bclibc_test_ffi_leak_loops PROPERTIES TIMEOUT 900 LABELS "leak;c_abi")
+else()
+    message(WARNING "No C compiler: the C99 consumer tests (bclibc_test_ffi_c99_consumer*, bclibc_test_ffi_leak_loops) are not built")
+endif()
+
 # The ABI engine tests. One binary holds the C ABI layer (bclibc_ffi.cpp compiled in) and the
 # C++ core it wraps, as bclibc_test_zero_close_target: linking the shared bclibc_ffi next to bclibc_core would load the core
 # twice (an ODR violation under ASan), and the oracle needs the core's own BCLIBC_BaseEngine in the same process.
@@ -113,7 +179,12 @@ foreach(_t test_ffi_engine test_ffi_errors test_ffi_traj_seq test_ffi_helpers)
     target_compile_features(bclibc_${_t} PRIVATE cxx_std_17)
     add_test(NAME bclibc_${_t} COMMAND bclibc_${_t})
 endforeach()
-set_tests_properties(bclibc_test_ffi_engine PROPERTIES TIMEOUT 1800)
+# The three suites of test_ffi_engine run as entries of their own (the aggregate takes about 7 minutes under ASan on one thread).
+set_tests_properties(bclibc_test_ffi_engine PROPERTIES DISABLED TRUE)
+foreach(_suite matrix chain cases)
+    add_test(NAME bclibc_test_ffi_engine_${_suite} COMMAND bclibc_test_ffi_engine ${_suite})
+    set_tests_properties(bclibc_test_ffi_engine_${_suite} PROPERTIES TIMEOUT 1800)
+endforeach()
 set_tests_properties(bclibc_test_ffi_errors PROPERTIES TIMEOUT 900)
 
 # ABI v3 dense TrajSeq, span free functions and stateless helpers.
@@ -168,17 +239,31 @@ add_test(NAME bclibc_ffi_v3_header_text
             -P "${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_v3_header.cmake")
 set_tests_properties(bclibc_ffi_v3_header_text PROPERTIES TIMEOUT 60)
 
-# The shared library exports exactly the 45 names of the header. The version script (BCLIBCFFI_* global, the rest local) is
-# applied to non-Debug Linux builds only (the top-level CMakeLists.txt), so is the check.
+# The shared library exports the 45 names of the header.
+#  - Linux, non-Debug: EXACTLY those (the version script, the top-level CMakeLists.txt; a Debug build has no script and exports
+#    the core's C++ symbols too).
+#  - macOS: all 45 and no other BCLIBCFFI_ name (`nm -gU`; no visibility control, so the core's symbols are exported as well).
+#  - Windows: the DLL exports what the BCLIBC_API (dllexport) declarations name; test_ffi_v3_shared looks every one of the 45
+#    up with GetProcAddress (a link-time check covers only the functions a test calls).
 if(LINUX_BUILD AND NOT CMAKE_BUILD_TYPE MATCHES "Debug")
     find_program(BCLIBC_NM_PROGRAM NAMES nm)
     if(BCLIBC_NM_PROGRAM)
         add_test(NAME bclibc_ffi_exports
-            COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:bclibc_ffi> -DNM=${BCLIBC_NM_PROGRAM}
+            COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:bclibc_ffi> -DNM=${BCLIBC_NM_PROGRAM} -DMODE=elf
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_exports.cmake")
         set_tests_properties(bclibc_ffi_exports PROPERTIES TIMEOUT 60)
     else()
         message(WARNING "nm not found: bclibc_ffi_exports (the exported symbol count) is not registered")
+    endif()
+elseif(MACOS_BUILD)
+    find_program(BCLIBC_NM_PROGRAM NAMES nm)
+    if(BCLIBC_NM_PROGRAM)
+        add_test(NAME bclibc_ffi_exports
+            COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:bclibc_ffi> -DNM=${BCLIBC_NM_PROGRAM} -DMODE=macho
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_exports.cmake")
+        set_tests_properties(bclibc_ffi_exports PROPERTIES TIMEOUT 60)
+    else()
+        message(WARNING "nm not found: bclibc_ffi_exports (the exported symbols) is not registered")
     endif()
 endif()
 
@@ -223,7 +308,26 @@ target_link_libraries(bclibc_test_zero_downhill PRIVATE bclibc_core)
 target_include_directories(bclibc_test_zero_downhill PRIVATE "${BCLIBC_INCLUDE_DIR}" "${CMAKE_BINARY_DIR}/generated")
 target_compile_features(bclibc_test_zero_downhill PRIVATE cxx_std_17)
 
-add_test(NAME bclibc_test_zero_downhill COMMAND bclibc_test_zero_downhill)
+# One ctest entry per part of the file (the part name is the argument; no argument runs them all): the whole file took 25 to 30
+# minutes under ASan on one thread, the longest single test of the ASan job; as parts, `ctest -j` runs them side by side.
+# The two big grids are cut by method, table and look angle (the part names of the grids); the rest are single parts.
+set(_dh_parts abi_reported_repros core_downhill_no_hang abi_downhill_wind_no_hang core_downhill_max_range
+    out_of_range_is_reported unchanged_results)
+foreach(_mi 0 1)
+    foreach(_ti 0 1)
+        foreach(_li 0 1 2 3 4)
+            list(APPEND _dh_parts abi_downhill_zero_m${_mi}_t${_ti}_l${_li})
+        endforeach()
+    endforeach()
+endforeach()
+foreach(_ti 0 1)
+    foreach(_li 0 1 2 3 4)
+        list(APPEND _dh_parts core_downhill_zero_t${_ti}_l${_li})
+    endforeach()
+endforeach()
+foreach(_part ${_dh_parts})
+    add_test(NAME bclibc_test_zero_downhill_${_part} COMMAND bclibc_test_zero_downhill ${_part})
+endforeach()
 
 # The wind sock is rewound at the start of every integration: the trial shots of a zero or max-range solve with a wind of
 # more than one segment (or one finite segment) must not start with the sock the previous trial left behind.
@@ -237,7 +341,16 @@ target_link_libraries(bclibc_test_windsock_reset PRIVATE bclibc_core)
 target_include_directories(bclibc_test_windsock_reset PRIVATE "${BCLIBC_INCLUDE_DIR}" "${CMAKE_BINARY_DIR}/generated")
 target_compile_features(bclibc_test_windsock_reset PRIVATE cxx_std_17)
 
-add_test(NAME bclibc_test_windsock_reset COMMAND bclibc_test_windsock_reset)
+# One ctest entry per part (see bclibc_test_zero_downhill above): the three C ABI parts, and the core test of each of the five
+# integrators with the one-segment and the two-segment wind.
+foreach(_part abi_zero_head_wind abi_zero_two_segments abi_max_range_with_wind)
+    add_test(NAME bclibc_test_windsock_reset_${_part} COMMAND bclibc_test_windsock_reset ${_part})
+endforeach()
+foreach(_m rk4 euler verlet cash_karp tsitouras)
+    foreach(_w one two)
+        add_test(NAME bclibc_test_windsock_reset_core_${_m}_${_w} COMMAND bclibc_test_windsock_reset core_${_m}_${_w})
+    endforeach()
+endforeach()
 
 # A shot that starts outside a termination limit (minimum velocity above the muzzle velocity, minimum altitude above the
 # start) still ends with its terminal row [RANGE t=0, NONE t=dt], as the Python engines. C ABI compiled in with the C++
@@ -504,7 +617,8 @@ if(WIN32)
         bclibc_test_ffi_engine
         bclibc_test_ffi_errors
         bclibc_test_ffi_traj_seq
-        bclibc_test_ffi_helpers)
+        bclibc_test_ffi_helpers
+        bclibc_test_ffi_c99_consumer_static)
         if(TARGET ${_t})
             target_compile_definitions(${_t} PRIVATE BCLIBC_FFI_EXPORT)
         endif()
@@ -526,6 +640,8 @@ if(WIN32)
         bclibc_test_zero_limits
         bclibc_test_ffi_fixed_stats
         bclibc_test_ffi_layout
+        bclibc_test_ffi_c99_consumer
+        bclibc_test_ffi_leak_loops
         bclibc_test_ffi_v3_shared)
         if(TARGET ${_t})
             list(APPEND _ffi_dll_tests ${_t})

@@ -22,6 +22,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <functional>
+#include <string>
+#include <vector>
 #ifndef _WIN32
 #include <unistd.h>
 #include <csignal>
@@ -186,16 +189,33 @@ static void report(const char *what, int32_t method, const Table &t, double sigh
         CHECK(ok_);                                                                                     \
     } while (0)
 
+// A slice of the grids of test_abi_downhill_zero and test_core_downhill_zero (the parts of the ctest entries): the index of
+// the method (ABI test only), the table and the look angle; -1 selects all. The whole grid is the union of the slices.
+static int g_sel_method = -1, g_sel_table = -1, g_sel_look = -1;
+static bool in_slice(int mi, int ti, int li)
+{
+    return (g_sel_method < 0 || g_sel_method == mi) && (g_sel_table < 0 || g_sel_table == ti) &&
+           (g_sel_look < 0 || g_sel_look == li);
+}
+static const int kNMethods = static_cast<int>(sizeof kMethods / sizeof kMethods[0]);
+static const int kNTables = static_cast<int>(sizeof kTables / sizeof kTables[0]);
+static const int kNLooks = static_cast<int>(sizeof kDownhillDeg / sizeof kDownhillDeg[0]);
+
 // The Ridder entry points of the C ABI (lower arc, lofted == 0) on every downhill look angle.
 static void test_abi_downhill_zero()
 {
-    for (int32_t method : kMethods)
-        for (const Table &t : kTables)
+    for (int mi = 0; mi < kNMethods; ++mi)
+        for (int ti = 0; ti < kNTables; ++ti)
             for (double sight : kSightsM)
                 for (double v : kVelocitiesMps)
-                    for (double look : kDownhillDeg)
+                    for (int li = 0; li < kNLooks; ++li)
                         for (double target : kTargetsM)
                         {
+                            const int32_t method = kMethods[mi];
+                            const Table &t = kTables[ti];
+                            const double look = kDownhillDeg[li];
+                            if (!in_slice(mi, ti, li))
+                                continue;
                             // Every Ridder call runs a golden-section search (~0.1 s): the full grid for RK4 with the G7 table, a slice for the others.
                             if ((method != BCLIBCFFI_INTEGRATION_RK4 || &t != &kTables[0]) && (sight != 0.1 || v != 800.0))
                                 continue;
@@ -302,12 +322,16 @@ static void test_core_downhill_max_range()
 
 static void test_core_downhill_zero()
 {
-    for (const Table &t : kTables)
+    for (int ti = 0; ti < kNTables; ++ti)
         for (double sight : kSightsM)
             for (double v : kVelocitiesMps)
-                for (double look : kDownhillDeg)
+                for (int li = 0; li < kNLooks; ++li)
                     for (double target : kTargetsM)
                     {
+                        const Table &t = kTables[ti];
+                        const double look = kDownhillDeg[li];
+                        if (!in_slice(-1, ti, li))
+                            continue;
                         if ((&t != &kTables[0] && (sight != 0.1 || v != 800.0)) || (sight == 0.5 && v == 300.0))
                             continue; // a slice of the second table
                         const double d = target * kFt;
@@ -538,14 +562,60 @@ int main(int argc, char **argv)
         print_guard();
         return EXIT_SUCCESS;
     }
-    test_abi_reported_repros();
-    test_abi_downhill_zero();
-    test_core_downhill_no_hang();
-    test_abi_downhill_wind_no_hang();
-    test_core_downhill_max_range();
-    test_core_downhill_zero();
-    test_downhill_out_of_range_is_reported();
-    test_unchanged_results();
+    // No argument: every part, in this order. Named parts (`abi_reported_repros`, `abi_downhill_zero`, ...): only those -- the
+    // ctest entries are one per part, so that `ctest -j` runs them side by side (the whole file takes about half an hour under
+    // ASan, one thread).
+    struct Part
+    {
+        std::string name;
+        std::function<void()> fn;
+    };
+    std::vector<Part> parts;
+    parts.push_back({"abi_reported_repros", test_abi_reported_repros});
+    // the two big grids, one part per (method,) table and look angle: abi_downhill_zero_m<method>_t<table>_l<look>
+    for (int mi = 0; mi < kNMethods; ++mi)
+        for (int ti = 0; ti < kNTables; ++ti)
+            for (int li = 0; li < kNLooks; ++li)
+                parts.push_back({"abi_downhill_zero_m" + std::to_string(mi) + "_t" + std::to_string(ti) + "_l" + std::to_string(li),
+                                 [=]() {
+                                     g_sel_method = mi, g_sel_table = ti, g_sel_look = li;
+                                     test_abi_downhill_zero();
+                                     g_sel_method = g_sel_table = g_sel_look = -1;
+                                 }});
+    parts.push_back({"core_downhill_no_hang", test_core_downhill_no_hang});
+    parts.push_back({"abi_downhill_wind_no_hang", test_abi_downhill_wind_no_hang});
+    parts.push_back({"core_downhill_max_range", test_core_downhill_max_range});
+    for (int ti = 0; ti < kNTables; ++ti)
+        for (int li = 0; li < kNLooks; ++li)
+            parts.push_back({"core_downhill_zero_t" + std::to_string(ti) + "_l" + std::to_string(li), [=]() {
+                                 g_sel_table = ti, g_sel_look = li;
+                                 test_core_downhill_zero();
+                                 g_sel_table = g_sel_look = -1;
+                             }});
+    parts.push_back({"out_of_range_is_reported", test_downhill_out_of_range_is_reported});
+    parts.push_back({"unchanged_results", test_unchanged_results});
+    for (int i = 1; i < argc; ++i)
+    {
+        bool known = false;
+        for (const Part &part : parts)
+            known = known || part.name == argv[i];
+        if (!known)
+        {
+            std::fprintf(stderr, "unknown part '%s'\n", argv[i]);
+            return EXIT_FAILURE;
+        }
+    }
+    for (const Part &part : parts)
+    {
+        bool run = argc <= 1;
+        for (int i = 1; i < argc; ++i)
+            run = run || part.name == argv[i];
+        if (!run)
+            continue;
+        const std::clock_t t0 = std::clock();
+        part.fn();
+        std::fprintf(stderr, "part %s: %.1f s cpu\n", part.name.c_str(), static_cast<double>(std::clock() - t0) / CLOCKS_PER_SEC);
+    }
     if (failures)
     {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

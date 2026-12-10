@@ -23,6 +23,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <functional>
+#include <string>
+#include <vector>
 
 static int failures = 0;
 
@@ -202,7 +206,7 @@ static void test_abi_max_range_with_wind()
 // The C++ core: the same engine integrates the same shot twice with the same result.
 // ---------------------------------------------------------------------------------------------------------------
 
-static bclibc::BCLIBC_ShotProps core_props(const bclibc::BCLIBC_Wind *winds, int wind_count)
+static bclibc::BCLIBC_ShotProps core_props(const bclibc::BCLIBC_Wind *winds, int wind_count, double calc_step)
 {
     bclibc::BCLIBC_Shot shot;
     shot.bc = 0.31;
@@ -228,7 +232,7 @@ static bclibc::BCLIBC_ShotProps core_props(const bclibc::BCLIBC_Wind *winds, int
     shot.cant_angle_rad = 0.0;
     shot.latitude_deg = std::nan("");
     shot.azimuth_deg = std::nan("");
-    shot.calc_step = 0.0025;
+    shot.calc_step = calc_step;
     auto r = shot.to_shot_props();
     if (bclibc::has_error(r))
     {
@@ -244,11 +248,14 @@ static double core_miss(bclibc::BCLIBC_BaseEngine &eng, double angle_rad, double
     return bclibc::has_error(r) ? 1e9 : r.value();
 }
 
-static void test_core(const char *name, bclibc::BCLIBC_IntegrateCallable fn, const bclibc::BCLIBC_Wind *winds, int n)
+// calc_step: seconds, but FEET for Euler (the method default is 0.5 ft, the others 0.0025 s). The Euler case ran with 0.0025 ft, 200
+// times finer than any Euler shot: 11 minutes per case under ASan, for the same assertions (the miss and the agreement are
+// properties of the wind sock, not of the step).
+static void test_core(const char *name, bclibc::BCLIBC_IntegrateCallable fn, const bclibc::BCLIBC_Wind *winds, int n, double calc_step)
 {
     const double d = 600.0 * kFt;
     bclibc::BCLIBC_BaseEngine eng;
-    eng.shot = core_props(winds, n);
+    eng.shot = core_props(winds, n, calc_step);
     eng.integrate_func = fn;
     eng.config = bclibc::BCLIBC_Config(1.0, 5e-6, 50.0, -15000.0, 40, -9.80665 / 0.3048, -1500.0);
     eng.gravity_vector = bclibc::BCLIBC_V3dT(0.0, eng.config.cGravityConstant, 0.0);
@@ -282,23 +289,66 @@ static void test_core(const char *name, bclibc::BCLIBC_IntegrateCallable fn, con
     }
 }
 
-int main()
+// No argument: every part, in this order. Named parts (`abi_zero_head_wind`, `core_rk4_one`, ...): only those -- the ctest
+// entries are one per part, so that `ctest -j` runs them side by side (the whole file takes about 25 minutes under ASan).
+// A part name is `core_<method>_<one|two>`: the core test of that method with the one-segment or the two-segment wind.
+int main(int argc, char **argv)
 {
-    test_abi_zero_head_wind();
-    test_abi_zero_two_segments();
-    test_abi_max_range_with_wind();
-    const bclibc::BCLIBC_Wind two[] = {bclibc::BCLIBC_Wind(10.0 * kFt, M_PI / 2.0, 300.0 * kFt, kMaxWindFt),
-                                       bclibc::BCLIBC_Wind(10.0 * kFt, 0.0, 5000.0 * kFt, kMaxWindFt)};
-    const bclibc::BCLIBC_Wind one[] = {bclibc::BCLIBC_Wind(30.0 * kFt, 0.0, 1000.0 * kFt, kMaxWindFt)};
+    static const bclibc::BCLIBC_Wind two[] = {bclibc::BCLIBC_Wind(10.0 * kFt, M_PI / 2.0, 300.0 * kFt, kMaxWindFt),
+                                              bclibc::BCLIBC_Wind(10.0 * kFt, 0.0, 5000.0 * kFt, kMaxWindFt)};
+    static const bclibc::BCLIBC_Wind one[] = {bclibc::BCLIBC_Wind(30.0 * kFt, 0.0, 1000.0 * kFt, kMaxWindFt)};
+    struct Method
+    {
+        const char *name;
+        bclibc::BCLIBC_IntegrateCallable fn;
+    };
+    const Method methods[] = {{"rk4", bclibc::BCLIBC_integrateRK4},
+                              {"euler", bclibc::BCLIBC_integrateEULER},
+                              {"verlet", bclibc::BCLIBC_integrateVELOCITY_VERLET},
+                              {"cash_karp", bclibc::BCLIBC_integrateCashKarp},
+                              {"tsitouras", bclibc::BCLIBC_integrateTsitouras}};
+
+    struct Part
+    {
+        std::string name;
+        std::function<void()> fn;
+    };
+    std::vector<Part> parts;
+    parts.push_back({"abi_zero_head_wind", test_abi_zero_head_wind});
+    parts.push_back({"abi_zero_two_segments", test_abi_zero_two_segments});
+    parts.push_back({"abi_max_range_with_wind", test_abi_max_range_with_wind});
     for (int k = 0; k < 2; ++k)
     {
-        const bclibc::BCLIBC_Wind *w = k ? one : two;
-        const int n = k ? 1 : 2;
-        test_core("rk4", bclibc::BCLIBC_integrateRK4, w, n);
-        test_core("euler", bclibc::BCLIBC_integrateEULER, w, n);
-        test_core("verlet", bclibc::BCLIBC_integrateVELOCITY_VERLET, w, n);
-        test_core("cash_karp", bclibc::BCLIBC_integrateCashKarp, w, n);
-        test_core("tsitouras", bclibc::BCLIBC_integrateTsitouras, w, n);
+        for (const Method &m : methods)
+        {
+            const bclibc::BCLIBC_Wind *w = k ? one : two;
+            const int n = k ? 1 : 2;
+            const char *mname = m.name;
+            bclibc::BCLIBC_IntegrateCallable fn = m.fn;
+            parts.push_back({std::string("core_") + mname + (k ? "_one" : "_two"), [=]() { test_core(mname, fn, w, n, std::strcmp(mname, "euler") == 0 ? 0.5 : 0.0025); }});
+        }
+    }
+    for (int i = 1; i < argc; ++i)
+    {
+        bool known = false;
+        for (const Part &part : parts)
+            known = known || part.name == argv[i];
+        if (!known)
+        {
+            std::fprintf(stderr, "unknown part '%s'\n", argv[i]);
+            return EXIT_FAILURE;
+        }
+    }
+    for (const Part &part : parts)
+    {
+        bool run = argc <= 1;
+        for (int i = 1; i < argc; ++i)
+            run = run || part.name == argv[i];
+        if (!run)
+            continue;
+        const std::clock_t t0 = std::clock();
+        part.fn();
+        std::fprintf(stderr, "part %s: %.1f s cpu\n", part.name.c_str(), static_cast<double>(std::clock() - t0) / CLOCKS_PER_SEC);
     }
     if (failures)
     {
