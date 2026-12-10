@@ -2441,11 +2441,13 @@ namespace v3t
     }
 
     static const char *g_only = nullptr; // optional second argument: run only the cases whose label contains it
+    static int g_ran = 0;                // suites and cases that ran
 #define V3_RUN(name, fn)                                                                                \
     if (!::v3t::g_only || std::strstr(name, ::v3t::g_only))                                             \
     do                                                                                                  \
     {                                                                                                   \
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();            \
+        ++::v3t::g_ran;                                                                                 \
         const int before = ::v3t::g_failures;                                                           \
         fn();                                                                                           \
         std::printf("  %-28s %7.1f s  %s\n", name, seconds_since(t0), ::v3t::g_failures == before ? "ok" : "FAILED"); \
@@ -2455,6 +2457,11 @@ namespace v3t
     static int run_suites(const char *which)
     {
         const bool all = std::strcmp(which, "all") == 0;
+        if (!all && std::strcmp(which, "matrix") != 0 && std::strcmp(which, "chain") != 0 && std::strcmp(which, "cases") != 0)
+        {
+            std::fprintf(stderr, "test_ffi_engine: unknown suite '%s' (matrix | chain | cases | all)\n", which);
+            return 2;
+        }
         if (all || std::strcmp(which, "matrix") == 0)
             V3_RUN("matrix (oracle)", suite_matrix);
         if (all || std::strcmp(which, "chain") == 0)
@@ -2489,6 +2496,11 @@ namespace v3t
             V3_RUN("cant", case_cant);
             V3_RUN("max range brackets", case_max_range_brackets);
             V3_RUN("zero-finding payloads", case_zero_finding);
+        }
+        if (g_ran == 0)
+        {
+            std::fprintf(stderr, "test_ffi_engine: suite '%s' with filter '%s' ran no case\n", which, g_only ? g_only : "");
+            return 2;
         }
         return finish("test_ffi_engine");
     }

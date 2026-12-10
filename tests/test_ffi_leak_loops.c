@@ -233,6 +233,10 @@ static void loop_failures_in_the_middle(void)
         shot.winds = NULL; /* fails: wind_count > 0 */
         rc = BCLIBCFFI_engine_set_shot(e, &shot, &err);
         EXPECT(rc, BCLIBCFFI_ERR_INVALID_ARGUMENT);
+        fill_shot(&shot);
+        shot.wind_count = -1; /* fails */
+        rc = BCLIBCFFI_engine_set_shot(e, &shot, &err);
+        EXPECT(rc, BCLIBCFFI_ERR_INVALID_ARGUMENT);
         rc = BCLIBCFFI_engine_integrate(e, 600.0, 100.0, 0.0, 0, NULL, &rows, &count, &reason, &err); /* no shot */
         EXPECT(rc, BCLIBCFFI_ERR_LOGIC);
 

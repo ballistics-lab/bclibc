@@ -13,6 +13,7 @@
 //   3. outside the table the value is finite (the end segment's cubic is used, no clamp, no error)
 //   4. mach_list.size() == curve.size() + 1 after the shot is built (default-constructed props: 0 and 0), for tables of 2, 3,
 //      15, 16 (the switch of the core's linear / binary segment search) and the 84 points of G7
+//      (one table hits the 3 * |secant| clamp of the end slope, both ends)
 //   5. a table that breaks the invariant (a mach list one longer than it should be, an empty one) is an error, not a read
 //      past the curve
 //
@@ -242,6 +243,9 @@ int main()
     // the minimum table: 2 points (a line), and 3 points
     check_table("2 points", {0.0, 3.0}, {0.30, 0.35}, 0.4);
     check_table("3 points", {0.0, 1.0, 3.0}, {0.30, 0.40, 0.35}, 0.4);
+    // the end-slope clamp: the three-point end formula gives 0.065 against a secant of 0.01 with the next secant of the opposite
+    // sign, more than three times the first secant, so the end slope is held at 3 * secant (at both ends of this table)
+    check_table("end-slope clamp", {0.0, 1.0, 2.0, 3.0, 4.0}, {0.30, 0.31, 0.21, 0.31, 0.30}, 0.4);
     // unequal spacing and a flat part
     check_table("flat part", {0.0, 0.5, 1.0, 1.5, 4.0}, {0.2, 0.2, 0.2, 0.3, 0.3}, 1.1);
 

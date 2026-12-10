@@ -8,6 +8,7 @@
 //   1. the standard atmosphere (15 C, 1013.25 hPa, 0 ft, dry): density ratio 1 at the base and the ICAO values at altitude,
 //      speed of sound 1116.45 ft/s at the base, both against the closed-form ISA troposphere written here from physical
 //      constants (not the core's constants), tolerance 1e-3 on the ratio and 5e-4 on the speed
+//   1b. absolute humid-air density against hard-coded CIPM-2007 values (30 C/940 hPa/40 %, 35 C/1013.25 hPa/100 %, 15 C dry)
 //   2. 7 altitudes of a non-standard base (30 C, 940 hPa, 2000 ft, 40 % humidity): the density ratio and the speed of sound
 //      equal the closed form built from the base values (relative 1e-6), the density ratio is non-increasing with altitude and
 //      the speed of sound positive and decreasing (the troposphere lapse)
@@ -79,6 +80,29 @@ static void check_standard_atmosphere()
             std::fprintf(stderr, "  %g ft: density ratio %.6f, ISA %.4f\n", r.alt_ft, rho, r.sigma);
         CHECK(std::fabs(rho - r.sigma) < 1e-3);
         CHECK(std::fabs(mach - r.mach_fps) < r.mach_fps * 1e-3);
+    }
+}
+
+// Absolute density ratios of humid air against CIPM-2007 (Picard, Davis, Glaser, Fujii, Metrologia 45 (2008) 149, eqs. 1, A1.1,
+// A1.2-A1.3 as in the paper; rho / 1.2250 kg/m3). The three values were computed once with a separate script written from the
+// paper (Python 3 floats: saturation vapour pressure, enhancement factor, mole fraction, compressibility, density with
+// M_a = 28.96546e-3, M_v = 18.01528e-3, R = 8.314472) and are hard-coded here, so a change of any constant or sign of the core's
+// from_conditions (the 3.14e-8 p term of the enhancement factor, the saturation-pressure exponent, the 1.9898e-4 term of Z, the
+// sign of M_v) moves them by far more than the 1e-9 tolerance. Anchors of the script: p_sv(30 C) = 4246.80 Pa, p_sv(35 C) =
+// 5628.86 Pa, p_sv(15 C) = 1705.67 Pa (the published values 4246.0 .. 4247.0, 5627 .. 5629, 1705.6 .. 1705.8).
+static void check_cipm_reference()
+{
+    struct Case { double t_c, p_hpa, rh, rho_kg_m3, ratio; };
+    const Case cases[] = {{30.0, 940.0, 0.4, 1.07312906121, 0.876023723439},
+                          {35.0, 1013.25, 1.0, 1.12183919007, 0.915787093932},
+                          {15.0, 1013.25, 0.0, 1.22552134473, 1.00042558753}};
+    for (const Case &c : cases)
+    {
+        const BCLIBC_Atmosphere a = BCLIBC_Atmosphere::from_conditions(c.t_c, c.p_hpa, 0.0, c.rh);
+        if (!(std::fabs(a.density_ratio - c.ratio) <= 1e-9 * c.ratio))
+            std::fprintf(stderr, "  %g C, %g hPa, RH %g: ratio %.12g, CIPM-2007 %.12g\n", c.t_c, c.p_hpa, c.rh, a.density_ratio, c.ratio);
+        CHECK(std::fabs(a.density_ratio - c.ratio) <= 1e-9 * c.ratio);
+        CHECK(std::fabs(a.density_ratio * 1.2250 - c.rho_kg_m3) <= 1e-9 * c.rho_kg_m3);
     }
 }
 
@@ -172,6 +196,7 @@ static void check_vacuum()
 int main()
 {
     check_standard_atmosphere();
+    check_cipm_reference();
     check_non_standard_base();
     check_near_base_stored_values();
     check_temperature_clamp();
