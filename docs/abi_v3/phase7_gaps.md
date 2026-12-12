@@ -40,10 +40,31 @@ Fine; no gap, noted because the old code read the fields of the engine directly.
 A drag table of fewer than two points failed in the old exts with the core's text from inside the integrate call; the ABI reports it
 from `set_shot` as INVALID_ARGUMENT (ValueError). The Python exception class is the same family; the spec suite does not pin the text.
 
-## G8. Thread safety (open, Q12)
-One engine per thread holds. The wrapper adds no lock, so two threads calling the same Python engine object race on the engine
-descriptor (the old exts had the same property with the C++ object). Left open for the maintainer's decision.
+## G8. Thread safety (closed in the wrapper, Q12)
+One engine per thread holds for the C ABI. The wrapper now serialises every operation of one Python engine object with a per-engine
+OS lock (`PyThread_type_lock`: held across the `nogil` C call; a waiting thread releases the GIL first, so it cannot deadlock
+the holder). It covers the config and shot upload, the C call, the copy-out of the borrowed rows, the step statistics, and the
+wrapper's scratch buffers. A test with two threads on one engine (`test_two_threads_one_engine_give_single_thread_results`)
+fails without the lock (the shared buffers are corrupted) and passes with it. Not reentrant by design. Nothing changed in the
+header; a consumer that wants the same property in another language needs its own lock, the header only says "one engine per thread".
 
 ## G9. Floating-point contraction is a consumer build requirement (documented)
 Bit-identical results with the CMake build need `-ffp-contract=off` on gcc (the CMake build sets it). The exts' `setup.py` now sets it
 for gcc/clang. The header does not say so. Suggest one sentence next to the "compile the ffi sources into your module" text.
+
+Added after the phase 7 review:
+
+Extension of G9. The exts' `setup.py` sets `-ffp-contract=off` for gcc, clang, macOS clang and the iOS clang (the iOS branch was
+missing it). Not verified: MSVC (x64 and ARM64) has no equivalent flag in the exts build and none in bclibc's CMake either; the
+exts add `/fp:precise` on ARM64 only, which does not by itself forbid contraction (`/fp:contract` is the switch that allows it).
+No Windows or ARM64 build or golden comparison was run, so bit-identical results on those targets are unproven. Emscripten/wasm
+has no FMA instruction, so the flag is not needed there. The header says nothing about contraction; the suggestion above (one
+sentence beside "compile the ffi sources into your module") stands, and the header was NOT touched in phase 7.
+
+## G10. A `calc_step <= 0` is resolved by `set_shot` (wrapper rejects it)
+`BCLIBCFFI_Shot.calc_step <= 0` means "the method's default step" in `engine_set_shot`. The old exts passed `DEFAULT_TIME_STEP`
+through unchanged: NaN stopped the integration with "Non-finite integration state ...", and 0 or a negative value gave an empty
+trajectory (no error, 0 steps). With the ABI, 0, a negative value and NaN all silently became the default step, which hides a bad
+setting. The wrapper now rejects the setting before `set_shot`: NaN raises `SolverRuntimeError` with the old text; 0 or negative
+raises `ValueError` (a deliberate change: the old empty result was a silent failure). +inf behaves as before (non-finite state).
+Suggestion for the header: say in the `calc_step` comment that NaN is not an error there and is resolved like 0.
