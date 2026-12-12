@@ -18,7 +18,7 @@
 // cutoff in both the old and the new code) did not change. The numbers were recorded with the code before the fix.
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -62,10 +62,10 @@ static const double kVelocitiesMps[] = {300.0, 800.0};
 static const double kTargetsM[] = {0.05, 0.1, 0.2, 0.4, 0.6, 0.9};
 static const double kLooksDeg[] = {0.0, 10.0, -10.0};
 
-static BCLIBCFFI_Shot make_shot(int32_t method, const Table &t, double sight_m, double velocity_mps, double look_deg,
+static sc::Shot make_shot(int32_t method, const Table &t, double sight_m, double velocity_mps, double look_deg,
                                 double cant_deg = 0.0, double step_multiplier = 1.0)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = t.bc;
     s.weight_grain = 175.0;
@@ -89,20 +89,20 @@ static BCLIBCFFI_Shot make_shot(int32_t method, const Table &t, double sight_m, 
     s.config.cMinimumVelocity = 50.0;
     s.config.cMaximumDrop = -15000.0;
     s.config.cMaxIterations = 40;
-    s.config.cGravityConstant = -32.17405;
+    s.config.cGravityConstant = -9.80665 / 0.3048;
     s.config.cMinimumAltitude = -1500.0;
     s.method = static_cast<BCLIBCFFI_IntegrationMethod>(method);
     return s;
 }
 
 // The miss of a shot fired at angle_rad: its height above the line of sight where it reaches the target.
-static double abi_miss(const BCLIBCFFI_Shot &shot, double angle_rad, double distance_ft)
+static double abi_miss(const sc::Shot &shot, double angle_rad, double distance_ft)
 {
     BCLIBCFFI_Error err;
     double miss = 1e9;
     const double tx = distance_ft * std::cos(shot.look_angle_rad);
     const double ty = distance_ft * std::sin(shot.look_angle_rad);
-    if (BCLIBCFFI_error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
+    if (sc::error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
         std::fprintf(stderr, "  error_at_distance failed: %s\n", err.message);
     return miss;
 }
@@ -152,18 +152,18 @@ static void test_abi_close_targets()
                     for (double look : kLooksDeg)
                         for (double target : kTargetsM)
                         {
-                            const BCLIBCFFI_Shot shot = make_shot(method, t, sight, v, look);
+                            const sc::Shot shot = make_shot(method, t, sight, v, look);
                             const double d = target * kFt;
                             BCLIBCFFI_Error err;
                             double angle = 0.0;
                             int32_t rc;
 
-                            rc = BCLIBCFFI_find_zero_angle_shot(&shot, d, &angle, &err);
+                            rc = sc::find_zero_angle_shot(&shot, d, &angle, &err);
                             CHECK_ZERO("find_zero_angle_shot", rc, angle, shot, d);
 
                             BCLIBCFFI_ZeroPointResult zp;
                             std::memset(&zp, 0, sizeof zp);
-                            rc = BCLIBCFFI_find_zero_point_shot(&shot, d, &zp, &err);
+                            rc = sc::find_zero_point_shot(&shot, d, &zp, &err);
                             CHECK_ZERO("find_zero_point_shot", rc, zp.angle_rad, shot, d);
 
                             for (int32_t lofted : {0, 1})
@@ -173,12 +173,12 @@ static void test_abi_close_targets()
                                 if (method != BCLIBCFFI_INTEGRATION_RK4 || &t != &kTables[0] || v != 800.0 || look != 0.0)
                                     continue;
                                 // lofted == 0 is the lower arc, the one a close target has; see CHECK_LOFTED_ZERO.
-                                rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, d, lofted, &angle, &err);
+                                rc = sc::find_zero_angle_lofted_shot(&shot, d, lofted, &angle, &err);
                                 if (lofted || look < 0.0)
                                     CHECK_LOFTED_ZERO("find_zero_angle_lofted_shot", rc, angle, shot, d);
                                 else
                                     CHECK_ZERO("find_zero_angle_lofted_shot", rc, angle, shot, d);
-                                rc = BCLIBCFFI_find_zero_point_lofted_shot(&shot, d, lofted, &zp, &err);
+                                rc = sc::find_zero_point_lofted_shot(&shot, d, lofted, &zp, &err);
                                 if (lofted || look < 0.0)
                                     CHECK_LOFTED_ZERO("find_zero_point_lofted_shot", rc, zp.angle_rad, shot, d);
                                 else
@@ -187,7 +187,7 @@ static void test_abi_close_targets()
 
                             BCLIBCFFI_ZeroInit zi;
                             std::memset(&zi, 0, sizeof zi);
-                            rc = BCLIBCFFI_zero_init_shot(&shot, d, &zi, &err);
+                            rc = sc::zero_init_shot(&shot, d, &zi, &err);
                             CHECK(rc == BCLIBCFFI_OK);
                             if (zi.status == BCLIBCFFI_ZERO_INIT_DONE)
                                 CHECK_ZERO("zero_init_shot", rc, zi.look_angle_rad, shot, d);
@@ -195,18 +195,18 @@ static void test_abi_close_targets()
                             // The adaptive entry points take a method of their own (the grid is cut: they are slow).
                             if (look != 0.0 || method != BCLIBCFFI_INTEGRATION_RK4)
                                 continue;
-                            BCLIBCFFI_StepStats stats;
+                            sc::StepStats stats;
                             std::memset(&stats, 0, sizeof stats);
-                            rc = BCLIBCFFI_find_zero_angle_adaptive_shot(&shot, BCLIBCFFI_INTEGRATION_TSITOURAS, 1e-8,
+                            rc = sc::find_zero_angle_adaptive_shot(&shot, BCLIBCFFI_INTEGRATION_TSITOURAS, 1e-8,
                                                                          1e-8, d, &angle, &stats, &err);
                             CHECK_ZERO("find_zero_angle_adaptive_shot", rc, angle, shot, d);
-                            rc = BCLIBCFFI_find_zero_point_adaptive_shot(&shot, BCLIBCFFI_INTEGRATION_CASH_KARP, 1e-8,
+                            rc = sc::find_zero_point_adaptive_shot(&shot, BCLIBCFFI_INTEGRATION_CASH_KARP, 1e-8,
                                                                          1e-8, d, &zp, &stats, &err);
                             CHECK_ZERO("find_zero_point_adaptive_shot", rc, zp.angle_rad, shot, d);
-                            rc = BCLIBCFFI_find_zero_angle_lofted_adaptive_shot(
+                            rc = sc::find_zero_angle_lofted_adaptive_shot(
                                 &shot, BCLIBCFFI_INTEGRATION_DORMAND_PRINCE, 1e-8, 1e-8, d, 1, &angle, &stats, &err);
                             CHECK_LOFTED_ZERO("find_zero_angle_lofted_adaptive_shot", rc, angle, shot, d);
-                            rc = BCLIBCFFI_find_zero_point_lofted_adaptive_shot(
+                            rc = sc::find_zero_point_lofted_adaptive_shot(
                                 &shot, BCLIBCFFI_INTEGRATION_TSITOURAS, 1e-8, 1e-8, d, 0, &zp, &stats, &err);
                             if (look < 0.0)
                                 CHECK_LOFTED_ZERO("find_zero_point_lofted_adaptive_shot", rc, zp.angle_rad, shot, d);
@@ -224,21 +224,21 @@ static void test_abi_cutoff_is_twice_the_sight_height()
     {
         const Table &t = kTables[0];
         const double v = 800.0, look = 0.0;
-        const BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, t, sight, v, look);
+        const sc::Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, t, sight, v, look);
         const double cutoff_ft = 2.0 * shot.sight_height_ft;
         BCLIBCFFI_ZeroInit zi;
         std::memset(&zi, 0, sizeof zi);
 
         // Well inside: the shortcut (status DONE). Well outside, but closer than the old 2 * cStepMultiplier = 2 ft
         // cutoff whenever the sight is low: a search (status CONTINUE).
-        CHECK(BCLIBCFFI_zero_init_shot(&shot, 0.9 * cutoff_ft, &zi, &err) == BCLIBCFFI_OK);
+        CHECK(sc::zero_init_shot(&shot, 0.9 * cutoff_ft, &zi, &err) == BCLIBCFFI_OK);
         CHECK(zi.status == BCLIBCFFI_ZERO_INIT_DONE);
-        CHECK(BCLIBCFFI_zero_init_shot(&shot, 1.1 * cutoff_ft, &zi, &err) == BCLIBCFFI_OK);
+        CHECK(sc::zero_init_shot(&shot, 1.1 * cutoff_ft, &zi, &err) == BCLIBCFFI_OK);
         if (1.1 * cutoff_ft > 0.01)
             CHECK(zi.status == BCLIBCFFI_ZERO_INIT_CONTINUE);
 
         // The shortcut, with no gravity and no drag, is the straight line from the bore to the line of sight.
-        CHECK(BCLIBCFFI_zero_init_shot(&shot, 0.5 * cutoff_ft, &zi, &err) == BCLIBCFFI_OK);
+        CHECK(sc::zero_init_shot(&shot, 0.5 * cutoff_ft, &zi, &err) == BCLIBCFFI_OK);
         CHECK(zi.status == BCLIBCFFI_ZERO_INIT_DONE);
         CHECK(std::fabs(zi.look_angle_rad - std::atan2(shot.sight_height_ft, 0.5 * cutoff_ft)) < 1e-12);
         CHECK(zi.look_angle_rad > 0.0); // the bore points up to a sight above it
@@ -258,27 +258,47 @@ static void test_abi_cant()
             for (double look : {0.0, 10.0})
                 for (double target : {0.05, 0.1, 0.2, 0.4})
                 {
-                    const BCLIBCFFI_Shot shot = make_shot(method, t, sight, v, look, cant);
+                    const sc::Shot shot = make_shot(method, t, sight, v, look, cant);
                     const double d = target * kFt;
                     double angle = 0.0;
-                    int32_t rc = BCLIBCFFI_find_zero_angle_shot(&shot, d, &angle, &err);
-                    CHECK_ZERO("cant find_zero_angle_shot", rc, angle, shot, d);
+                    int32_t rc = sc::find_zero_angle_shot(&shot, d, &angle, &err);
                     BCLIBCFFI_ZeroPointResult zp;
                     std::memset(&zp, 0, sizeof zp);
-                    rc = BCLIBCFFI_find_zero_point_shot(&shot, d, &zp, &err);
+                    // In the exact canted frame (class C37) the solvers' unknown is the elevation E, which the pitch r in the
+                    // sight plane reaches only up to its maximum (r <= 90 deg - phi, phi = atan2(sin L, cos L cos c)); a
+                    // target so close that the straight line from the bore needs a steeper pitch (a sight 0.5 m above the
+                    // bore, 60 deg of cant, a target 5 or 10 cm away) has no elevation to answer with: the elevation is
+                    // clamped to the reachable limit and the shot cannot hit. The call still answers.
+                    const double kPiLocal = 3.14159265358979323846;
+                    const double look_rad = look * kPiLocal / 180.0, cant_rad = cant * kPiLocal / 180.0;
+                    const double r_needed = std::atan2(shot.sight_height_ft * std::cos(look_rad),
+                                                       d + shot.sight_height_ft * std::cos(cant_rad) * std::sin(look_rad));
+                    const double r_max = kPiLocal / 2.0 - std::atan2(std::sin(look_rad), std::cos(look_rad) * std::cos(cant_rad));
+                    if (r_needed > r_max + 1e-9)
+                    {
+                        CHECK(rc == BCLIBCFFI_OK);
+                        CHECK(sc::find_zero_point_shot(&shot, d, &zp, &err) == BCLIBCFFI_OK);
+                        continue;
+                    }
+                    CHECK_ZERO("cant find_zero_angle_shot", rc, angle, shot, d);
+                    rc = sc::find_zero_point_shot(&shot, d, &zp, &err);
                     CHECK_ZERO("cant find_zero_point_shot", rc, zp.angle_rad, shot, d);
                 }
-    // The shortcut itself: atan2(h * cos(cant), x) at look 0, and the cutoff is 2 * h * cos(cant).
+    // The shortcut itself, at look 0, and the cutoff is 2 * h * cos(cant). The bore is offset by h * cos(cant) up and
+    // h * sin(cant) sideways from the line of sight, so the straight line to the target rises by
+    // atan2(h * cos(cant), hypot(x, h * sin(cant))) in the exact canted frame (class C37; before the angle was
+    // atan2(h * cos(cant), x): at cant 30 and sight 0.5 m, target 1.8 * cutoff/2, 29.05 to 27.84 degrees).
     for (double cant : {30.0, 60.0})
     {
-        const BCLIBCFFI_Shot shot = make_shot(method, t, 0.5, v, 0.0, cant);
+        const sc::Shot shot = make_shot(method, t, 0.5, v, 0.0, cant);
         const double h = shot.sight_height_ft * std::cos(shot.cant_angle_rad);
+        const double lateral = shot.sight_height_ft * std::sin(shot.cant_angle_rad);
         BCLIBCFFI_ZeroInit zi;
         std::memset(&zi, 0, sizeof zi);
-        CHECK(BCLIBCFFI_zero_init_shot(&shot, 1.8 * h, &zi, &err) == BCLIBCFFI_OK);
+        CHECK(sc::zero_init_shot(&shot, 1.8 * h, &zi, &err) == BCLIBCFFI_OK);
         CHECK(zi.status == BCLIBCFFI_ZERO_INIT_DONE);
-        CHECK(std::fabs(zi.look_angle_rad - std::atan2(h, 1.8 * h)) < 1e-12);
-        CHECK(BCLIBCFFI_zero_init_shot(&shot, 2.2 * h, &zi, &err) == BCLIBCFFI_OK);
+        CHECK(std::fabs(zi.look_angle_rad - std::atan2(h, std::hypot(1.8 * h, lateral))) < 1e-12);
+        CHECK(sc::zero_init_shot(&shot, 2.2 * h, &zi, &err) == BCLIBCFFI_OK);
         CHECK(zi.status == BCLIBCFFI_ZERO_INIT_CONTINUE);
     }
 }
@@ -294,18 +314,18 @@ static void test_abi_calc_step_branch()
     std::memset(&zi, 0, sizeof zi);
     const double h_m = 0.05;
 
-    const BCLIBCFFI_Shot big = make_shot(BCLIBCFFI_INTEGRATION_RK4, t, h_m, 800.0, 0.0, 0.0, 400.0);
-    CHECK(BCLIBCFFI_zero_init_shot(&big, 0.5 * kFt, &zi, &err) == BCLIBCFFI_OK); // 1.64 ft < 2 ft
+    const sc::Shot big = make_shot(BCLIBCFFI_INTEGRATION_RK4, t, h_m, 800.0, 0.0, 0.0, 400.0);
+    CHECK(sc::zero_init_shot(&big, 0.5 * kFt, &zi, &err) == BCLIBCFFI_OK); // 1.64 ft < 2 ft
     CHECK(zi.status == BCLIBCFFI_ZERO_INIT_DONE);
     CHECK(std::fabs(zi.look_angle_rad - std::atan2(h_m * kFt, 0.5 * kFt)) < 1e-12);
-    CHECK(BCLIBCFFI_zero_init_shot(&big, 1.0 * kFt, &zi, &err) == BCLIBCFFI_OK); // 3.28 ft > 2 ft: a search
+    CHECK(sc::zero_init_shot(&big, 1.0 * kFt, &zi, &err) == BCLIBCFFI_OK); // 3.28 ft > 2 ft: a search
     CHECK(zi.status == BCLIBCFFI_ZERO_INIT_CONTINUE);
 
-    const BCLIBCFFI_Shot euler = make_shot(BCLIBCFFI_INTEGRATION_EULER, t, h_m, 800.0, 0.0);
-    CHECK(BCLIBCFFI_zero_init_shot(&euler, 0.2 * kFt, &zi, &err) == BCLIBCFFI_OK); // 0.66 ft < 1 ft
+    const sc::Shot euler = make_shot(BCLIBCFFI_INTEGRATION_EULER, t, h_m, 800.0, 0.0);
+    CHECK(sc::zero_init_shot(&euler, 0.2 * kFt, &zi, &err) == BCLIBCFFI_OK); // 0.66 ft < 1 ft
     CHECK(zi.status == BCLIBCFFI_ZERO_INIT_DONE);
     CHECK(std::fabs(zi.look_angle_rad - std::atan2(h_m * kFt, 0.2 * kFt)) < 1e-12);
-    CHECK(BCLIBCFFI_zero_init_shot(&euler, 0.4 * kFt, &zi, &err) == BCLIBCFFI_OK); // 1.31 ft > 1 ft
+    CHECK(sc::zero_init_shot(&euler, 0.4 * kFt, &zi, &err) == BCLIBCFFI_OK); // 1.31 ft > 1 ft
     CHECK(zi.status == BCLIBCFFI_ZERO_INIT_CONTINUE);
 }
 
@@ -353,7 +373,7 @@ static void core_init(bclibc::BCLIBC_BaseEngine &eng, bclibc::BCLIBC_ShotProps p
 {
     eng.shot = std::move(props);
     eng.integrate_func = bclibc::BCLIBC_integrateRK4;
-    eng.config = bclibc::BCLIBC_Config(1.0, 5e-6, 50.0, -15000.0, 40, -32.17405, -1500.0);
+    eng.config = bclibc::BCLIBC_Config(1.0, 5e-6, 50.0, -15000.0, 40, -9.80665 / 0.3048, -1500.0);
     eng.gravity_vector = bclibc::BCLIBC_V3dT(0.0, eng.config.cGravityConstant, 0.0);
 }
 
@@ -442,9 +462,9 @@ static void test_far_targets_unchanged()
     BCLIBCFFI_Error err;
     for (const Guard &g : kGuard)
     {
-        const BCLIBCFFI_Shot shot = make_shot(g.method, kTables[g.table], g.sight_m, g.v_mps, 0.0);
+        const sc::Shot shot = make_shot(g.method, kTables[g.table], g.sight_m, g.v_mps, 0.0);
         double angle = 0.0;
-        const int32_t rc = BCLIBCFFI_find_zero_angle_shot(&shot, g.target_m * kFt, &angle, &err);
+        const int32_t rc = sc::find_zero_angle_shot(&shot, g.target_m * kFt, &angle, &err);
         CHECK(rc == BCLIBCFFI_OK);
         const bool same = std::fabs(angle - g.angle_rad) < 1e-12;
         if (!same)
@@ -468,9 +488,9 @@ static void print_guard()
                         // 0.7 and 1.2 m are only guarded where the old and the new cutoff both leave them to the search.
                         if (target < 2.0 && (method != BCLIBCFFI_INTEGRATION_RK4 || sight > 0.1))
                             continue;
-                        const BCLIBCFFI_Shot shot = make_shot(method, kTables[ti], sight, v, 0.0);
+                        const sc::Shot shot = make_shot(method, kTables[ti], sight, v, 0.0);
                         double angle = 0.0;
-                        if (BCLIBCFFI_find_zero_angle_shot(&shot, target * kFt, &angle, &err) != BCLIBCFFI_OK)
+                        if (sc::find_zero_angle_shot(&shot, target * kFt, &angle, &err) != BCLIBCFFI_OK)
                             continue;
                         std::printf("    {%d, %d, %.2f, %.0f, %.2f, %.17g},\n", method, ti, sight, v, target, angle);
                     }

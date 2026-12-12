@@ -5,6 +5,7 @@
 // Parameters chosen to match test_trajectory.py parametrized G7 case.
 
 #include <cmath>
+#include <limits>
 
 // ── G7 drag table ──────────────────────────────────────────────────────────
 
@@ -155,7 +156,7 @@ struct EngineConfigValues
     double cMinimumVelocity = 50.0;
     double cMaximumDrop = -15000.0;
     int cMaxIterations = 40;
-    double cGravityConstant = -32.17405;
+    double cGravityConstant = -9.80665 / 0.3048;
     double cMinimumAltitude = -1500.0;
 };
 

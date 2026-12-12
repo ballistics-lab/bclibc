@@ -15,13 +15,16 @@
 // depend on the defect did not change (recorded values, zero_downhill_guard.inc, `--print-guard`).
 
 #include "bclibc.hpp"
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <functional>
+#include <string>
+#include <vector>
 #ifndef _WIN32
 #include <unistd.h>
 #include <csignal>
@@ -64,10 +67,10 @@ static const double kVelocitiesMps[] = {300.0, 800.0};
 static const double kTargetsM[] = {0.5, 0.9, 2.0, 5.0, 10.0, 50.0, 300.0};
 static const double kDownhillDeg[] = {-5.0, -10.0, -20.0, -30.0, -45.0};
 
-static BCLIBCFFI_Shot make_shot(int32_t method, const Table &t, double sight_m, double velocity_mps, double look_deg,
+static sc::Shot make_shot(int32_t method, const Table &t, double sight_m, double velocity_mps, double look_deg,
                                 double cant_deg = 0.0, double step_multiplier = 1.0)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = t.bc;
     s.weight_grain = 175.0;
@@ -91,20 +94,20 @@ static BCLIBCFFI_Shot make_shot(int32_t method, const Table &t, double sight_m, 
     s.config.cMinimumVelocity = 50.0;
     s.config.cMaximumDrop = -15000.0;
     s.config.cMaxIterations = 40;
-    s.config.cGravityConstant = -32.17405;
+    s.config.cGravityConstant = -9.80665 / 0.3048;
     s.config.cMinimumAltitude = -1500.0;
     s.method = static_cast<BCLIBCFFI_IntegrationMethod>(method);
     return s;
 }
 
 // The miss of a shot fired at angle_rad: its height above the line of sight where it reaches the target.
-static double abi_miss(const BCLIBCFFI_Shot &shot, double angle_rad, double distance_ft)
+static double abi_miss(const sc::Shot &shot, double angle_rad, double distance_ft)
 {
     BCLIBCFFI_Error err;
     double miss = 1e9;
     const double tx = distance_ft * std::cos(shot.look_angle_rad);
     const double ty = distance_ft * std::sin(shot.look_angle_rad);
-    if (BCLIBCFFI_error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
+    if (sc::error_at_distance_shot(&shot, angle_rad, tx, ty, &miss, nullptr, &err) != BCLIBCFFI_OK)
         std::fprintf(stderr, "  error_at_distance failed: %s\n", err.message);
     return miss;
 }
@@ -149,7 +152,7 @@ static void core_init(bclibc::BCLIBC_BaseEngine &eng, bclibc::BCLIBC_ShotProps p
 {
     eng.shot = std::move(props);
     eng.integrate_func = bclibc::BCLIBC_integrateRK4;
-    eng.config = bclibc::BCLIBC_Config(1.0, 5e-6, 50.0, -15000.0, 40, -32.17405, -1500.0);
+    eng.config = bclibc::BCLIBC_Config(1.0, 5e-6, 50.0, -15000.0, 40, -9.80665 / 0.3048, -1500.0);
     eng.gravity_vector = bclibc::BCLIBC_V3dT(0.0, eng.config.cGravityConstant, 0.0);
 }
 
@@ -186,50 +189,67 @@ static void report(const char *what, int32_t method, const Table &t, double sigh
         CHECK(ok_);                                                                                     \
     } while (0)
 
+// A slice of the grids of test_abi_downhill_zero and test_core_downhill_zero (the parts of the ctest entries): the index of
+// the method (ABI test only), the table and the look angle; -1 selects all. The whole grid is the union of the slices.
+static int g_sel_method = -1, g_sel_table = -1, g_sel_look = -1;
+static bool in_slice(int mi, int ti, int li)
+{
+    return (g_sel_method < 0 || g_sel_method == mi) && (g_sel_table < 0 || g_sel_table == ti) &&
+           (g_sel_look < 0 || g_sel_look == li);
+}
+static const int kNMethods = static_cast<int>(sizeof kMethods / sizeof kMethods[0]);
+static const int kNTables = static_cast<int>(sizeof kTables / sizeof kTables[0]);
+static const int kNLooks = static_cast<int>(sizeof kDownhillDeg / sizeof kDownhillDeg[0]);
+
 // The Ridder entry points of the C ABI (lower arc, lofted == 0) on every downhill look angle.
 static void test_abi_downhill_zero()
 {
-    for (int32_t method : kMethods)
-        for (const Table &t : kTables)
+    for (int mi = 0; mi < kNMethods; ++mi)
+        for (int ti = 0; ti < kNTables; ++ti)
             for (double sight : kSightsM)
                 for (double v : kVelocitiesMps)
-                    for (double look : kDownhillDeg)
+                    for (int li = 0; li < kNLooks; ++li)
                         for (double target : kTargetsM)
                         {
+                            const int32_t method = kMethods[mi];
+                            const Table &t = kTables[ti];
+                            const double look = kDownhillDeg[li];
+                            if (!in_slice(mi, ti, li))
+                                continue;
                             // Every Ridder call runs a golden-section search (~0.1 s): the full grid for RK4 with the G7 table, a slice for the others.
                             if ((method != BCLIBCFFI_INTEGRATION_RK4 || &t != &kTables[0]) && (sight != 0.1 || v != 800.0))
                                 continue;
                             if (sight == 0.5 && v == 300.0) // the 0.5 m sight at 800 m/s covers it
                                 continue;
-                            const BCLIBCFFI_Shot shot = make_shot(method, t, sight, v, look);
+                            const sc::Shot shot = make_shot(method, t, sight, v, look);
                             const double d = target * kFt;
                             BCLIBCFFI_Error err;
                             double angle = 0.0;
                             int32_t rc;
 
-                            rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, d, 0, &angle, &err);
+                            rc = sc::find_zero_angle_lofted_shot(&shot, d, 0, &angle, &err);
                             CHECK_ZERO("find_zero_angle_lofted_shot", rc, angle, shot, d);
 
                             BCLIBCFFI_ZeroPointResult zp;
                             std::memset(&zp, 0, sizeof zp);
-                            rc = BCLIBCFFI_find_zero_point_lofted_shot(&shot, d, 0, &zp, &err);
+                            rc = sc::find_zero_point_lofted_shot(&shot, d, 0, &zp, &err);
                             CHECK_ZERO("find_zero_point_lofted_shot", rc, zp.angle_rad, shot, d);
 
                             // The Newton-first entry points already worked; they must keep working.
-                            rc = BCLIBCFFI_find_zero_angle_shot(&shot, d, &angle, &err);
+                            rc = sc::find_zero_angle_shot(&shot, d, &angle, &err);
                             CHECK_ZERO("find_zero_angle_shot", rc, angle, shot, d);
-                            rc = BCLIBCFFI_find_zero_point_shot(&shot, d, &zp, &err);
+                            rc = sc::find_zero_point_shot(&shot, d, &zp, &err);
                             CHECK_ZERO("find_zero_point_shot", rc, zp.angle_rad, shot, d);
 
                             // The adaptive entry points take a method of their own (the grid is cut: they are slow).
                             if (method != BCLIBCFFI_INTEGRATION_RK4 || v != 800.0 || &t != &kTables[0])
                                 continue;
-                            BCLIBCFFI_StepStats stats;
+                            sc::StepStats stats;
                             std::memset(&stats, 0, sizeof stats);
-                            rc = BCLIBCFFI_find_zero_angle_lofted_adaptive_shot(
+                            rc = sc::find_zero_angle_lofted_adaptive_shot(
                                 &shot, BCLIBCFFI_INTEGRATION_DORMAND_PRINCE, 1e-8, 1e-8, d, 0, &angle, &stats, &err);
                             CHECK_ZERO("find_zero_angle_lofted_adaptive_shot", rc, angle, shot, d);
-                            rc = BCLIBCFFI_find_zero_point_lofted_adaptive_shot(
+                            rc = sc::find_zero_point_lofted_adaptive_shot(
                                 &shot, BCLIBCFFI_INTEGRATION_TSITOURAS, 1e-8, 1e-8, d, 0, &zp, &stats, &err);
                             CHECK_ZERO("find_zero_point_lofted_adaptive_shot", rc, zp.angle_rad, shot, d);
                         }
@@ -252,10 +272,10 @@ static void test_abi_reported_repros()
             {
                 const double sight = 0.1, look = r.look, target = r.target;
                 const int32_t method = BCLIBCFFI_INTEGRATION_RK4;
-                const BCLIBCFFI_Shot shot = make_shot(method, t, sight, v, look);
+                const sc::Shot shot = make_shot(method, t, sight, v, look);
                 BCLIBCFFI_Error err;
                 double angle = 0.0;
-                const int32_t rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, target * kFt, 0, &angle, &err);
+                const int32_t rc = sc::find_zero_angle_lofted_shot(&shot, target * kFt, 0, &angle, &err);
                 CHECK_ZERO("repro find_zero_angle_lofted_shot", rc, angle, shot, target * kFt);
             }
 }
@@ -302,12 +322,16 @@ static void test_core_downhill_max_range()
 
 static void test_core_downhill_zero()
 {
-    for (const Table &t : kTables)
+    for (int ti = 0; ti < kNTables; ++ti)
         for (double sight : kSightsM)
             for (double v : kVelocitiesMps)
-                for (double look : kDownhillDeg)
+                for (int li = 0; li < kNLooks; ++li)
                     for (double target : kTargetsM)
                     {
+                        const Table &t = kTables[ti];
+                        const double look = kDownhillDeg[li];
+                        if (!in_slice(-1, ti, li))
+                            continue;
                         if ((&t != &kTables[0] && (sight != 0.1 || v != 800.0)) || (sight == 0.5 && v == 300.0))
                             continue; // a slice of the second table
                         const double d = target * kFt;
@@ -404,13 +428,13 @@ static void test_abi_downhill_wind_no_hang()
     w.direction_from_rad = 0.0;
     w.until_distance_ft = 1e9;
     w.max_distance_ft = 1e9;
-    BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, kTables[0], 0.1, 800.0, -85.0);
+    sc::Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, kTables[0], 0.1, 800.0, -85.0);
     shot.winds = &w;
     shot.wind_count = 1;
     BCLIBCFFI_MaxRangeResult mr;
     BCLIBCFFI_Error err;
     arm_watchdog(60);
-    CHECK(BCLIBCFFI_find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) == BCLIBCFFI_OK);
+    CHECK(sc::find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) == BCLIBCFFI_OK);
     disarm_watchdog();
 }
 
@@ -418,19 +442,21 @@ static void test_abi_downhill_wind_no_hang()
 static void test_downhill_out_of_range_is_reported()
 {
     const Table &t = kTables[0];
-    const BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, t, 0.1, 300.0, -20.0);
+    const sc::Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, t, 0.1, 300.0, -20.0);
     BCLIBCFFI_MaxRangeResult mr;
     BCLIBCFFI_Error err;
-    CHECK(BCLIBCFFI_find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) == BCLIBCFFI_OK);
+    CHECK(sc::find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) == BCLIBCFFI_OK);
     CHECK(mr.max_range_ft > 1000.0 * kFt);
     double angle = 0.0;
-    int32_t rc = BCLIBCFFI_find_zero_angle_lofted_shot(&shot, 2.0 * mr.max_range_ft, 0, &angle, &err);
+    int32_t rc = sc::find_zero_angle_lofted_shot(&shot, 2.0 * mr.max_range_ft, 0, &angle, &err);
     CHECK(rc == BCLIBCFFI_ERR_OUT_OF_RANGE);
     CHECK(std::fabs(err.f64_1 - mr.max_range_ft) < 1e-6 * mr.max_range_ft); // reported max range
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Regression guard: results that did not depend on the defect. Recorded before the fix.
+// Regression guard: results that did not depend on the defect. Recorded before the fix (kind 2, the angle of maximum
+// range, was re-recorded when the golden-section search began to follow the Python reference: cMaxIterations iterations,
+// 1e-6 rad; the angle moved by up to 4e-6 rad, the range by less than the tolerance of kind 3).
 //   kind 0: find_zero_angle_shot (Newton, Ridder fallback), look in {-20, -10, 0, 10}
 //   kind 1: find_zero_angle_lofted_shot(lofted == 0) for look >= 0
 //   kind 2: find_max_range_shot for look >= 0 (angle_at_max_rad)
@@ -454,20 +480,20 @@ static const Guard kGuard[] = {
 
 static double guard_value(const Guard &g)
 {
-    const BCLIBCFFI_Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, kTables[g.table], g.sight_m, g.v_mps, g.look_deg);
+    const sc::Shot shot = make_shot(BCLIBCFFI_INTEGRATION_RK4, kTables[g.table], g.sight_m, g.v_mps, g.look_deg);
     BCLIBCFFI_Error err;
     double angle = std::nan("");
     BCLIBCFFI_MaxRangeResult mr;
     switch (g.kind)
     {
     case 0:
-        BCLIBCFFI_find_zero_angle_shot(&shot, g.target_m * kFt, &angle, &err);
+        sc::find_zero_angle_shot(&shot, g.target_m * kFt, &angle, &err);
         return angle;
     case 1:
-        BCLIBCFFI_find_zero_angle_lofted_shot(&shot, g.target_m * kFt, 0, &angle, &err);
+        sc::find_zero_angle_lofted_shot(&shot, g.target_m * kFt, 0, &angle, &err);
         return angle;
     default:
-        if (BCLIBCFFI_find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) != BCLIBCFFI_OK)
+        if (sc::find_max_range_shot(&shot, 0.0, 90.0, &mr, &err) != BCLIBCFFI_OK)
             return std::nan("");
         return g.kind == 2 ? mr.angle_at_max_rad : mr.max_range_ft;
     }
@@ -536,14 +562,60 @@ int main(int argc, char **argv)
         print_guard();
         return EXIT_SUCCESS;
     }
-    test_abi_reported_repros();
-    test_abi_downhill_zero();
-    test_core_downhill_no_hang();
-    test_abi_downhill_wind_no_hang();
-    test_core_downhill_max_range();
-    test_core_downhill_zero();
-    test_downhill_out_of_range_is_reported();
-    test_unchanged_results();
+    // No argument: every part, in this order. Named parts (`abi_reported_repros`, `abi_downhill_zero`, ...): only those -- the
+    // ctest entries are one per part, so that `ctest -j` runs them side by side (the whole file takes about half an hour under
+    // ASan, one thread).
+    struct Part
+    {
+        std::string name;
+        std::function<void()> fn;
+    };
+    std::vector<Part> parts;
+    parts.push_back({"abi_reported_repros", test_abi_reported_repros});
+    // the two big grids, one part per (method,) table and look angle: abi_downhill_zero_m<method>_t<table>_l<look>
+    for (int mi = 0; mi < kNMethods; ++mi)
+        for (int ti = 0; ti < kNTables; ++ti)
+            for (int li = 0; li < kNLooks; ++li)
+                parts.push_back({"abi_downhill_zero_m" + std::to_string(mi) + "_t" + std::to_string(ti) + "_l" + std::to_string(li),
+                                 [=]() {
+                                     g_sel_method = mi, g_sel_table = ti, g_sel_look = li;
+                                     test_abi_downhill_zero();
+                                     g_sel_method = g_sel_table = g_sel_look = -1;
+                                 }});
+    parts.push_back({"core_downhill_no_hang", test_core_downhill_no_hang});
+    parts.push_back({"abi_downhill_wind_no_hang", test_abi_downhill_wind_no_hang});
+    parts.push_back({"core_downhill_max_range", test_core_downhill_max_range});
+    for (int ti = 0; ti < kNTables; ++ti)
+        for (int li = 0; li < kNLooks; ++li)
+            parts.push_back({"core_downhill_zero_t" + std::to_string(ti) + "_l" + std::to_string(li), [=]() {
+                                 g_sel_table = ti, g_sel_look = li;
+                                 test_core_downhill_zero();
+                                 g_sel_table = g_sel_look = -1;
+                             }});
+    parts.push_back({"out_of_range_is_reported", test_downhill_out_of_range_is_reported});
+    parts.push_back({"unchanged_results", test_unchanged_results});
+    for (int i = 1; i < argc; ++i)
+    {
+        bool known = false;
+        for (const Part &part : parts)
+            known = known || part.name == argv[i];
+        if (!known)
+        {
+            std::fprintf(stderr, "unknown part '%s'\n", argv[i]);
+            return EXIT_FAILURE;
+        }
+    }
+    for (const Part &part : parts)
+    {
+        bool run = argc <= 1;
+        for (int i = 1; i < argc; ++i)
+            run = run || part.name == argv[i];
+        if (!run)
+            continue;
+        const std::clock_t t0 = std::clock();
+        part.fn();
+        std::fprintf(stderr, "part %s: %.1f s cpu\n", part.name.c_str(), static_cast<double>(std::clock() - t0) / CLOCKS_PER_SEC);
+    }
     if (failures)
     {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

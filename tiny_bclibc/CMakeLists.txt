@@ -171,5 +171,6 @@ endif()
 
 # ── Identity test ──────────────────────────────────────────────────────────
 if(TINY_BCLIBC_BUILD_IDENTITY_TEST)
+    enable_testing()  # so `ctest --test-dir <build>` finds the tests of tests/ (they are CTest tests, not only executables)
     add_subdirectory(tests)
 endif()

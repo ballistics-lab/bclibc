@@ -80,7 +80,7 @@ namespace
             /*cMinimumVelocity=*/50.0,
             /*cMaximumDrop=*/-15000.0,
             /*cMaxIterations=*/40,
-            /*cGravityConstant=*/-32.17405,
+            /*cGravityConstant=*/-9.80665 / 0.3048,
             /*cMinimumAltitude=*/-1500.0);
         eng.gravity_vector = BCLIBC_V3dT(0.0, eng.config.cGravityConstant, 0.0);
     }

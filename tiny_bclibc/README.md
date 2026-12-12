@@ -70,6 +70,17 @@ target_link_libraries(my_target PRIVATE tiny_bclibc::shared)  # or tiny_bclibc::
 | `TINY_BCLIBC_INSTALL` | `ON` | Install targets and headers |
 | `TINY_BCLIBC_BUILD_IDENTITY_TEST` | `OFF` | Build bclibc↔tiny_bclibc identity test |
 
+### Tests
+
+`-DTINY_BCLIBC_BUILD_IDENTITY_TEST=ON` builds the six tests of `tests/` (identity against bclibc, min velocity, cant max-range bracket,
+gravity validation, and the two that build against patched copies of the headers) and registers them with CTest:
+`ctest --test-dir <build> --output-on-failure`. They build and run in both precisions; CI runs them in single precision on every
+platform (job "tiny_bclibc (single precision)"). The reference is bclibc in double, so in single precision the comparisons use float
+bounds (`identity::by_precision` in `tests/compare.hpp`, each with its measured error): a relative `1e-4` for trajectory values, the
+height at the stopping point of the zero search (1e-3 ft, hence an angle of 1e-3 ft / distance), and about `1e-2` rad for the angle of a
+maximum range (the range is flat there). `test_continuous_root` skips in single precision (ctest: skipped): the Ridder exits of its cases
+are chaotic in float. `ridder_unconverged` (iteration cap lowered to 2) is chaotic in float as well: a float search can land within acc of the zero by luck, so which cases exit unconverged depends on the compiler and on FMA contraction. In float it runs each case at seven target-distance perturbations and requires, for every outcome, either OK with a hit (`|miss| < 6.56e-3` ft) or `TINY_BCLIBC_ERR_ZERO_FINDING` with the text "not converged" and the angle untouched, and at least one unconverged exit per case; double stays strict.
+
 ### Performance tuning macros
 
 These are compiler defines, not CMake options — pass via `-D` flag or CFLAGS:
@@ -161,7 +172,7 @@ OrdinaryDiffEq.jl/SciML) — not because it measurably speeds up this library's 
 `BCLIBC_integrateTsitouras` (see [the top-level README](../README.md#adaptive-integration) for
 the tableau itself, per-stage drag/atmosphere recompute, and the event/row interpolation fix
 this class of integrator required). Being FSAL, it caches the first stage's derivative across
-accepted steps (invalidated on a wind-zone change or whenever Coriolis is active) and limits
+accepted steps (invalidated on a wind-zone change; Coriolis is evaluated in every stage derivative, so the cached stage carries it at the end velocity) and limits
 `dt` so a step never overshoots the next wind-zone boundary — both needed for the same reason
 they're needed in the C++ core's `ScipyRKController`: a stale cached derivative or a step that
 silently crosses into the wrong wind zone. `find_apex()` (via `integrate_at()`) and
@@ -222,7 +233,11 @@ for (int i = 0; i < written; i++)
 Without this step the shot flies with 0° elevation.
 
 When the terminal trajectory point is also useful, `tiny_bclibc_find_zero_point`
-returns both the lower-arc angle and the point at the requested zero distance.
+returns both the lower-arc angle and the point at the requested zero distance. On the two fast paths of the zero
+search (a distance below 0.01 ft, or inside the close-target cutoff, twice the larger of the sight height and the
+calculation step) no shot is fired and there is no point: `tiny_bclibc_find_zero_point` and
+`tiny_bclibc_find_zero_point_ridder` then return `TINY_BCLIBC_ERR_RUNTIME` with the last error "Zero-angle fast path
+did not evaluate a trajectory point"; use `tiny_bclibc_find_zero_angle` for the angle there.
 
 ```c
 // Step 1 — find zero angle at 100 m (328.084 ft)
@@ -327,6 +342,18 @@ int32_t tiny_bclibc_find_zero_point(
     real_t                       distance_ft,
     TINY_BCLIBC_ZeroPointResult *out);
 
+// Ridder-only zero (bclibc find_zero_angle_ridder / find_zero_point, Python find_zero_angle / find_zero_point):
+// no Newton step; TINY_BCLIBC_ERR_OUT_OF_RANGE for a target beyond the maximum range or a start below cMinimumAltitude
+int32_t tiny_bclibc_find_zero_angle_ridder(
+    const TINY_BCLIBC_ShotProps *props,
+    real_t                       distance_ft,
+    real_t                      *out_angle_rad);
+
+int32_t tiny_bclibc_find_zero_point_ridder(
+    const TINY_BCLIBC_ShotProps *props,
+    real_t                       distance_ft,
+    TINY_BCLIBC_ZeroPointResult *out);
+
 // Highest point of trajectory
 int32_t tiny_bclibc_find_apex(
     const TINY_BCLIBC_ShotProps *props,
@@ -395,6 +422,29 @@ real_t tiny_bclibc_calculate_ogw(real_t weight_grain, real_t vel_fps);     // �
 | `TINY_BCLIBC_USE_SHARED` | Import symbols (consuming `.so`/`.dll`) |
 | `TINY_BCLIBC_NO_THREAD_LOCAL` | Disable TLS error buffer (bare-metal, RTOS) |
 | `TINY_BCLIBC_NO_ERR_BUF` | No error string at all (natmod / BSS=0 targets) |
+
+## Deliberate differences from bclibc
+
+tiny_bclibc is an embedded subset; it matches bclibc's results (the identity test checks it) but not its configurability:
+
+| Aspect | bclibc | tiny_bclibc |
+|--------|--------|-------------|
+| `cMaxIterations` | Limits the iterations of the zero search (Ridder, Newton) and of the golden-section maximum-range search (which stops at a bracket of 1e-6 rad, as the Python reference) | Stored in the config but **not read**: fixed limits of 50 (Ridder), 40 (Newton) and 100 iterations with a 1e-5 rad bracket (maximum range), so it needs no per-call state |
+| Ridder angle tolerance | 1e-7 rad (as the Python reference) | 1e-5 rad: a 1e-7 bracket cannot be resolved by single-precision floats above 1 rad |
+| Lofted zero search | `lofted` argument, upper bound 89.9 deg | Low (non-lofted) zero only |
+| Zero search entry points | `zero_angle_with_fallback` / `zero_point_with_fallback` (Newton first, Ridder as fallback) and `find_zero_angle_ridder` / `find_zero_point` (Ridder only, maximum-range search first) | `tiny_bclibc_find_zero_angle` / `_point` are the Newton-first pair: as `zero_angle_with_fallback`, they widen cMinimumAltitude and still return an angle for a start below it. `tiny_bclibc_find_zero_angle_ridder` / `_point_ridder` are the Ridder-only pair: as `find_zero_angle_ridder`, they report `TINY_BCLIBC_ERR_OUT_OF_RANGE` for a start below cMinimumAltitude or a target beyond the maximum range |
+| Single precision (float32) time grid | Time-grid rows are exact to double rounding | Time-grid rows are exact to float32 rounding (about 1 ulp, relative 1.2e-7 per row) and the schedule accumulates `time_of_last += time_step` in `real_t`, so on long trajectories with a small `time_step` the error grows (about 1.7e-4 s at dt = 0.01 s over 6000 m); double builds are exact to about 1e-13 |
+| Errors | `BCLIBC_Error` with payload | Integer codes (`TINY_BCLIBC_ERR_*`) and an optional error string |
+
+When the iterations run out, both fail with a zero-finding error (`TINY_BCLIBC_ERR_ZERO_FINDING` here); neither accepts an unconverged bracket.
+
+## Compiler flags
+
+`-ffast-math`, `-Ofast` and `-ffinite-math-only` (MSVC: `/fp:fast`) are not supported or tested. They let the compiler assume that no value is
+NaN or Inf, so the NaN-as-"not set" checks (latitude and azimuth defaults, gravity, non-finite state) can be removed, and sane shots may then
+fail with a zero-finding error; results are not bit-identical to a normal build. The compiler flags are the consumer's choice and
+responsibility: the headers only warn at compile time (GCC/Clang, when `__FINITE_MATH_ONLY__` is set; MSVC has no such macro, so `/fp:fast`
+is not detected) and change nothing else. None of the shipped builds (CMake, MicroPython, WebAssembly) uses the flags.
 
 ## Error handling
 

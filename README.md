@@ -30,8 +30,9 @@ one engine, bound natively into [py-ballisticcalc][py-ballisticcalc] (Python/Cyt
 
 **In this repository** (`make test`, and the `PR Check` and `WASM (bare module)` workflows on every PR):
 
-- `tests/`: the C++ tests (`ctest`): the engine and the RK45 integrators, the C ABI of the adaptive integrators, dense
-  output and the solver building blocks (`test_ffi_adaptive`), and the zero search under every combination of the
+- `tests/`: the C++ tests (`ctest`): the engine and the RK45 integrators, the C ABI v3 (layout, header text, the exact
+  list of 45 exported symbols, the engine and its 12 operations against the direct core, dense trajectory, helpers), the adaptive
+  integrators through the shared library (`test_ffi_adaptive`), and the zero search under every combination of the
   early-termination limits (`test_zero_limits`). Run in Debug (asserts on) and Release, and under ASan + UBSan.
 - `tiny_bclibc/tests`: the identity test, `bclibc` against `tiny_bclibc` (integration, zero, apex, max range, tight limits).
 - `tests/wasm_parity/parity.py`: the native library against the bare wasm module (wasi-sdk and zig, wasmtime and Node),
@@ -210,7 +211,7 @@ Two build artifacts:
 | Artifact | Type | Purpose |
 |---|---|---|
 | `libbclibc_core.a` / `bclibc_core.lib` | Static | Pure C++ engine logic. Use for C++ projects and unit tests. |
-| `libbclibc_ffi.so` / `libbclibc_ffi.dylib` / `bclibc_ffi.dll` | Shared | Stable C API (`BCLIBCFFI_*`). Use for FFI bindings. |
+| `libbclibc_ffi.so.3` / `libbclibc_ffi.dylib` / `bclibc_ffi.dll` | Shared | The C ABI v3 (`BCLIBCFFI_*`, 45 functions; the shared-object version is the ABI major). Use for FFI bindings. |
 
 ---
 
@@ -309,8 +310,9 @@ since there is no Emscripten glue to do it:
 - The memory is the module's own (exported as `memory`, 17 pages to start, grows on its own up to 2 GiB,
   `BCLIBC_WASM_MAX_MEMORY`; the shadow stack is 1 MiB, `BCLIBC_WASM_STACK_SIZE`). Nothing is passed in. After any call
   that may allocate, take `memory.buffer` again: a grown memory detaches the old `ArrayBuffer`.
-- `malloc` and `free` are exported: put arguments into the module's memory and free what a call hands back
-  (`BCLIBCFFI_free_trajectory` for the records).
+- `malloc` and `free` are exported: put arguments into the module's memory and free what you allocated. The
+  records of `BCLIBCFFI_engine_integrate` are owned by the engine (valid until its next integrate or destroy): there is no
+  free function for them.
 - Pointers and `size_t` are 4 bytes, so read struct fields at the offsets `BCLIBCFFI_get_layout()` reports.
 - `src/wasm/bare_runtime.cpp` is what keeps WASI out: libc++'s abort as a trap and, for wasi-sdk specifically, inert
   stand-ins for the parts of its libc that pull in stdio/the clock/the stack-protector seed (zig's own libc already
@@ -338,111 +340,63 @@ Chrome 96+, Firefox 79+, Safari 15+ and Node 18+ (Firefox and Safari were not ru
 
 ## FFI API
 
-The public C API is declared in `include/bclibc/ffi/bclibc_ffi.h`. All symbols are prefixed with `BCLIBCFFI_`.
+The public C API is declared in `include/bclibc/ffi/bclibc_ffi.h`: the **ABI v3** header, the only C ABI of the library (the
+earlier `ShotProps`-based interface, ABI v2, is removed; the shared object is `libbclibc_ffi.so.3`). All symbols are prefixed
+with `BCLIBCFFI_`, the library exports exactly the 45 functions listed below, and the header is plain C99 (`stdint.h` only).
+`BCLIBCFFI_ABI_VERSION_MAJOR/MINOR/PATCH` (3.0.0) are the version of the interface; the header documents what a wrapper
+compares, the growth policy (structs never grow) and the rules of every call.
 
-**`BCLIBCFFI_ShotProps`-based (pre-computed physics, legacy path):**
+The model is an **engine**: `BCLIBCFFI_engine_create`, then `set_method`, `set_config` and `set_shot`, then any number of
+operations; `BCLIBCFFI_engine_destroy` frees it. Nothing is global and nothing is thrown: every fallible call returns a
+`BCLIBCFFI_Status` and fills an optional `BCLIBCFFI_Error`.
 
-| Function | Description |
+| Group | Functions |
 |---|---|
-| `BCLIBCFFI_get_version()` | Library version string |
-| `BCLIBCFFI_find_apex()` | Highest point of trajectory |
-| `BCLIBCFFI_find_max_range()` | Maximum range and angle |
-| `BCLIBCFFI_find_zero_angle()` | Barrel elevation to zero at distance |
-| `BCLIBCFFI_integrate()` | Full trajectory, filtered by step/flags |
-| `BCLIBCFFI_integrate_at()` | Single interpolated point at key value |
-| `BCLIBCFFI_free_trajectory()` | Free memory from `BCLIBCFFI_integrate` |
-| `BCLIBCFFI_get_correction()` | Angular correction for offset at distance |
-| `BCLIBCFFI_calculate_energy()` | Kinetic energy (ft-lb) |
-| `BCLIBCFFI_calculate_ogw()` | Optimal Game Weight |
+| General (2) | `BCLIBCFFI_get_version()` (the git describe of the build), `BCLIBCFFI_get_layout()` (sizes and offsets of every struct) |
+| Lifecycle (4) | `BCLIBCFFI_engine_create()`, `_destroy()`, `_set_method()`, `_get_method()` (RK4, Euler, Velocity Verlet, Cash-Karp, Dormand-Prince, Tsitouras) |
+| State (7) | `BCLIBCFFI_engine_set_config()`, `_get_config()`, `_set_shot()`, `_set_tolerances()`, `_get_tolerances()`, `_get_step_stats()`, `_trajectory_data_from_base()` |
+| Operations (12) | `BCLIBCFFI_engine_integrate()`, `_integrate_at()`, `_find_apex()`, `_error_at_distance()`, `_init_zero_calculation()`, `_find_max_range()`, `_zero_angle_with_fallback()`, `_zero_angle()`, `_find_zero_angle()`, `_zero_point_with_fallback()`, `_find_zero_point()`, `_range_for_angle()` |
+| Dense trajectory (9) | `BCLIBCFFI_traj_seq_create()`, `_destroy()`, `_append()`, `_length()`, `_data()`, `_get()`, `_get_at()`, `_get_at_slant_height()`, `_interpolate_at()` |
+| Span forms (3) | `BCLIBCFFI_traj_get_at()`, `_get_at_slant_height()`, `_interpolate_at()` over a caller's array of steps |
+| Stateless helpers (8) | `BCLIBCFFI_get_correction()`, `_calculate_energy()`, `_calculate_ogw()`, `_hermite()`, `_interpolate_3pt()`, `_interpolate_2pt()`, `_base_traj_interpolate()`, `_interpolate_trajectory_data()` |
 
-**`BCLIBCFFI_Shot`-based (natural units, preferred — all physics conversion in C++):**
+An adaptive method keeps its integrator inside the engine: `BCLIBCFFI_engine_set_method` installs a fresh one (tolerances
+1e-6 / 1e-6) and `BCLIBCFFI_engine_set_tolerances` changes them; `BCLIBCFFI_engine_get_step_stats` reports the step counts
+of the last run. `BCLIBCFFI_engine_integrate` can append the accepted-step stream to a `BCLIBCFFI_TrajSeq`.
 
-| Function | Description |
-|---|---|
-| `BCLIBCFFI_find_apex_shot()` | Highest point of trajectory |
-| `BCLIBCFFI_find_max_range_shot()` | Maximum range and angle |
-| `BCLIBCFFI_find_zero_angle_shot()` | Barrel elevation to zero at distance |
-| `BCLIBCFFI_integrate_shot()` | Full trajectory, filtered by step/flags |
-| `BCLIBCFFI_integrate_at_shot()` | Single interpolated point at key value |
+The search operations overwrite the engine's aim (barrel elevation, and the azimuth with a cant): call `set_shot` again
+before an `integrate` that follows a search. When the trajectory ends before the target (minimum velocity, maximum drop or
+minimum altitude), `BCLIBCFFI_engine_error_at_distance` measures the miss at its last point: a finite, signed error, which is
+what a zero search brackets with. The zero solvers widen `cMaximumDrop` and `cMinimumAltitude` and drop `cMinimumVelocity` for
+their own searches and restore them on return.
 
-**Adaptive integrators and lofted solvers (per-call tolerances, `BCLIBCFFI_Shot`-based):**
+**Errors.** A failed call returns a `BCLIBCFFI_Status` (the same value as `err->code`) and fills `BCLIBCFFI_Error`. Every kind
+of error of the C++ API has a code of its own: the solver kinds (`_OUT_OF_RANGE`, `_ZERO_FINDING`, `_INTERCEPTION`,
+`_SOLVER_RUNTIME`) and `_DOMAIN`, `_INVALID_ARGUMENT`, `_OUT_OF_BOUNDS` (an index or a value outside the data), `_LOGIC`,
+`_RUNTIME`; the value 5 is reserved and never returned. The message is the core's `what()` text, verbatim. What `f64_0`,
+`f64_1`, `f64_2` and `i32_0` hold for each code is the table at `BCLIBCFFI_Status` in the header. A binding that generates
+its declarations from the header without a C preprocessor defines `BCLIBC_FFI_PARSE_ONLY` first: `BCLIBC_API` is then empty.
 
-Each `*_adaptive_shot` call builds its own Cash-Karp / Dormand-Prince / Tsitouras integrator from `method`
-(`BCLIBCFFI_INTEGRATION_CASH_KARP`, `_DORMAND_PRINCE`, `_TSITOURAS`; anything else returns `BCLIBCFFI_ERR_GENERIC`; a tolerance out of range, `BCLIBCFFI_ERR_INVALID_ARGUMENT`),
-so tolerances and step counts are per call with no shared or thread-local state. `shot->method` is ignored.
-Relative tolerance must be finite and positive, absolute finite and non-negative. `out_stats` (optional) receives
-accepted/rejected step counts, also when the call fails.
-
-| Function | Description |
-|---|---|
-| `BCLIBCFFI_integrate_adaptive_shot()` | Full trajectory; `want_dense != 0` also returns the accepted-step stream |
-| `BCLIBCFFI_integrate_dense_shot()` | Same outputs for the fixed-step RK4 / Euler / Velocity Verlet methods |
-| `BCLIBCFFI_integrate_dense_shot_stats()` | The same, with `out_stats`: `accepted` is the step count of the call (fixed-step methods) |
-| `BCLIBCFFI_free_base_trajectory()` | Free the dense-output array |
-| `BCLIBCFFI_find_zero_angle_adaptive_shot()` | Zero elevation with per-call tolerances |
-| `BCLIBCFFI_find_zero_point_adaptive_shot()` | Zero elevation and its terminal point |
-| `BCLIBCFFI_find_max_range_adaptive_shot()` | Maximum range and angle |
-| `BCLIBCFFI_find_apex_adaptive_shot()` | Apex point |
-| `BCLIBCFFI_integrate_at_adaptive_shot()` | Interpolated point at a key value |
-| `BCLIBCFFI_find_zero_angle_lofted_shot()` / `BCLIBCFFI_find_zero_point_lofted_shot()` | Lower (`lofted == 0`) or higher (`lofted != 0`) zero, fixed-step |
-| `BCLIBCFFI_find_zero_angle_lofted_adaptive_shot()` / `BCLIBCFFI_find_zero_point_lofted_adaptive_shot()` | Lofted solvers with per-call tolerances |
-
-**Solver building blocks and dense-output helpers (`BCLIBCFFI_Shot`-based):**
-
-The pieces the zero and max-range solvers are made of, for callers that run their own search. Each solver piece has a
-fixed-step form (`shot->method`) and an `_adaptive_` form with per-call tolerances and step statistics, as above.
-
-| Function | Description |
-|---|---|
-| `BCLIBCFFI_error_at_distance_shot()` / `_adaptive_shot()` | Vertical error at a target `x` for a barrel angle, with the interpolated hit point |
-| `BCLIBCFFI_range_for_angle_shot()` / `_adaptive_shot()` | Slant distance where a shot crosses the line of sight again |
-| `BCLIBCFFI_find_zero_angle_newton_shot()` / `_adaptive_shot()` | Zero angle by Newton's method only (no Ridder fallback) |
-| `BCLIBCFFI_zero_init_shot()` / `_adaptive_shot()` | Starting data of a zero search (`BCLIBCFFI_ZeroInit`): look angle, target `x`/`y`, muzzle height |
-| `BCLIBCFFI_dense_get_at()` | Step where a key (time, Mach, position, velocity) reaches a value, interpolated in a dense-output array |
-| `BCLIBCFFI_dense_get_at_slant_height()` | Step where the height above the line of sight reaches a value |
-| `BCLIBCFFI_trajectory_data_from_step_shot()` | Full trajectory record (distance, drop, windage, energy, ...) of one dense step |
-| `BCLIBCFFI_base_traj_buf_append()` / `_free()` | Growable buffer of base trajectory points (`BCLIBCFFI_BaseTrajBuf`; what `BCLIBC_BaseTrajSeq` is in C++) |
-| `BCLIBCFFI_base_traj_interpolate()` | The point where a key reaches a value, through three given points (`BCLIBC_BaseTrajData::interpolate`) |
-| `BCLIBCFFI_base_traj_interpolate_at()` | The same through the points around an index of an array (`BCLIBC_BaseTrajSeq::interpolate_at`) |
-
-When the trajectory ends before the target (minimum velocity, maximum drop or minimum altitude), `BCLIBCFFI_error_at_distance_*`
-measures the miss at its last point: a finite, signed error (a shot that falls short is negative), which is what a zero
-search brackets with. It fails with `BCLIBCFFI_ERR_SOLVER_RUNTIME` only when nothing was integrated. The shot's limits apply as
-given; the zero solvers widen `cMaximumDrop` and `cMinimumAltitude` and drop `cMinimumVelocity` for their own searches.
-
-`BCLIBCFFI_get_layout()` also reports `BCLIBCFFI_StepStats`, `BCLIBCFFI_ZeroInit` and `BCLIBCFFI_BaseTrajBuf` (appended at the
-end, so no earlier offset moves; 100 values). A WASM/JS reader that checks the exact count has to raise it to match the
-library. The size of `BCLIBCFFI_TrajectoryData` it reports is the one to use: it is 128 bytes where a `double` is aligned to 8
-and 124 on 32-bit x86 Linux, so a binding that reads the struct as bytes takes the size from `get_layout()`.
-
-**Errors.** A failed call returns a `BCLIBCFFI_Status` and fills `BCLIBCFFI_Error`. Every kind of error of the C++ API has a code
-of its own: the solver kinds (`_OUT_OF_RANGE`, `_ZERO_FINDING`, `_INTERCEPTION`, `_SOLVER_RUNTIME`) and `_DOMAIN`,
-`_INVALID_ARGUMENT`, `_OUT_OF_BOUNDS` (an index or a value outside the data), `_LOGIC`, `_RUNTIME`; `_GENERIC` is left for the
-checks of the C layer itself (a method that does not fit the call, no memory for a result array). What `f64_0`, `f64_1`, `f64_2`
-and `i32_0` hold for each code is the table at `BCLIBCFFI_Error` in the header. A binding that generates its declarations
-from the header without a C preprocessor defines `BCLIBC_FFI_PARSE_ONLY` first: `BCLIBC_API` is then empty.
-
-On success `*out_records` / `*out_dense` are `malloc`ed arrays: release them with `BCLIBCFFI_free_trajectory()` and
-`BCLIBCFFI_free_base_trajectory()`. On failure they are set to `NULL` / `0`; `*out_dense` is also `NULL` when
-`want_dense == 0`.
-
-`BCLIBCFFI_Shot` accepts raw user-facing units (`temp_c`, `pressure_hpa`, `latitude_deg`, `azimuth_deg`, parallel `mach_data`/`cd_data` arrays). All atmosphere density, Coriolis trig, PCHIP drag curve, and cant pre-computation are performed inside C++ by `BCLIBC_Shot::to_shot_props()`.
+`BCLIBCFFI_Shot` takes raw user-facing units (`temp_c`, `pressure_hpa`, `latitude_deg`, `azimuth_deg`, parallel
+`mach_data` / `cd_data` arrays; the config and the method are engine state, not part of the shot). All atmosphere density,
+Coriolis trigonometry, PCHIP drag curve and cant pre-computation are performed inside C++ by `BCLIBC_Shot::to_shot_props()`.
 
 **Key types:**
 
 | Type | Description |
 |---|---|
-| `BCLIBCFFI_Shot` | Preferred shot input (natural units) |
-| `BCLIBCFFI_ShotProps` | Legacy shot input (pre-computed physics) |
+| `BCLIBCFFI_Engine` | Opaque engine handle |
+| `BCLIBCFFI_TrajSeq` | Opaque dense trajectory (accepted steps) |
+| `BCLIBCFFI_Shot` | Shot input (natural units) |
+| `BCLIBCFFI_Config` | Engine configuration (step multiplier, zero accuracy, limits, gravity) |
+| `BCLIBCFFI_Wind` | One wind segment |
 | `BCLIBCFFI_TrajectoryData` | One filtered trajectory record |
-| `BCLIBCFFI_TrajectoryRequest` | Step / range / filter config for `integrate` |
-| `BCLIBCFFI_Interception` | Single interpolated point from `integrate_at` |
+| `BCLIBCFFI_BaseTrajData` | One integration state (a dense step) |
 | `BCLIBCFFI_MaxRangeResult` | Max range + angle from `find_max_range` |
-| `BCLIBCFFI_StepStats` | Accepted / rejected step counts of an adaptive call |
-| `BCLIBCFFI_DenseStep` | One accepted step (dense output); same layout as `BCLIBCFFI_BaseTrajData` |
-| `BCLIBCFFI_ZeroInit` | Starting data of a zero search from `zero_init` |
-| `BCLIBCFFI_BaseTrajBuf` | Growable array of `BCLIBCFFI_BaseTrajData` (data, count, capacity); zero-initialised is empty |
-| `BCLIBCFFI_Error` | Error code + message + typed extra fields |
+| `BCLIBCFFI_ZeroPointResult` | Zero angle and its terminal point (`has_point`) |
+| `BCLIBCFFI_ZeroInit` | Starting data of a zero search from `init_zero_calculation` |
+| `BCLIBCFFI_StepStats` | Step counters of the engine |
+| `BCLIBCFFI_Error` | Error code + message + typed extra fields (+ the last valid point of an interception) |
 
 ### Symbol visibility
 

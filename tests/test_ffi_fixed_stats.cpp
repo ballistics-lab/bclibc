@@ -1,9 +1,10 @@
-// test_ffi_fixed_stats.cpp -- C ABI checks for BCLIBCFFI_integrate_dense_shot_stats() in bclibc_ffi.h.
+// test_ffi_fixed_stats.cpp -- C ABI checks (ABI v3, shared library) of the integration step count.
 //
-// The fixed-step integration with its step count: the same records as BCLIBCFFI_integrate_dense_shot(), the step count
-// in out_stats->accepted (no step rejected), and the generic status for an adaptive method.
+// The fixed-step integration with its step count: the same records as sc::integrate_dense_shot(), the step count
+// (BCLIBCFFI_engine_get_step_stats, integration_step_count) in out_stats->accepted (no step rejected), per call; an
+// adaptive method called through the same path runs and reports its count too.
 
-#include "bclibc/ffi/bclibc_ffi.h"
+#include "ffi_shot_calls.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -24,9 +25,9 @@ static int failures = 0;
 static const double kMach[] = {0.0, 0.8, 1.2, 3.0};
 static const double kCd[] = {0.30, 0.32, 0.45, 0.35};
 
-static BCLIBCFFI_Shot make_shot(int32_t method)
+static sc::Shot make_shot(int32_t method)
 {
-    BCLIBCFFI_Shot s;
+    sc::Shot s;
     std::memset(&s, 0, sizeof s);
     s.bc = 0.4;
     s.weight_grain = 175.0;
@@ -47,7 +48,7 @@ static BCLIBCFFI_Shot make_shot(int32_t method)
     s.config.cMinimumVelocity = 50.0;
     s.config.cMaximumDrop = -10000.0;
     s.config.cMaxIterations = 40;
-    s.config.cGravityConstant = -32.17405;
+    s.config.cGravityConstant = -9.80665 / 0.3048;
     s.config.cMinimumAltitude = -1500.0;
     s.method = static_cast<BCLIBCFFI_IntegrationMethod>(method);
     return s;
@@ -55,16 +56,16 @@ static BCLIBCFFI_Shot make_shot(int32_t method)
 
 static void test_same_records_and_step_count(int32_t method)
 {
-    BCLIBCFFI_Shot s = make_shot(method);
-    BCLIBCFFI_TrajectoryRequest req{1000.0, 1000.0, 0.0, 0};
+    sc::Shot s = make_shot(method);
+    sc::TrajectoryRequest req{1000.0, 1000.0, 0.0, 0};
     BCLIBCFFI_TrajectoryData *recs_a = nullptr, *recs_b = nullptr;
-    BCLIBCFFI_DenseStep *dense_a = nullptr, *dense_b = nullptr;
+    sc::DenseStep *dense_a = nullptr, *dense_b = nullptr;
     int32_t n_a = -1, n_b = -1, dn_a = -1, dn_b = -1, reason_a = -1, reason_b = -1;
-    BCLIBCFFI_StepStats stats{-1, -1};
+    sc::StepStats stats{-1, -1};
     BCLIBCFFI_Error err_a, err_b;
 
-    const int32_t st_a = BCLIBCFFI_integrate_dense_shot(&s, &req, 1, &recs_a, &n_a, &dense_a, &dn_a, &reason_a, &err_a);
-    const int32_t st_b = BCLIBCFFI_integrate_dense_shot_stats(&s, &req, 1, &recs_b, &n_b, &dense_b, &dn_b, &reason_b,
+    const int32_t st_a = sc::integrate_dense_shot(&s, &req, 1, &recs_a, &n_a, &dense_a, &dn_a, &reason_a, &err_a);
+    const int32_t st_b = sc::integrate_dense_shot_stats(&s, &req, 1, &recs_b, &n_b, &dense_b, &dn_b, &reason_b,
                                                               &stats, &err_b);
     CHECK(st_a == BCLIBCFFI_OK);
     CHECK(st_b == BCLIBCFFI_OK);
@@ -89,42 +90,44 @@ static void test_same_records_and_step_count(int32_t method)
         }
         CHECK(same);
     }
-    BCLIBCFFI_free_trajectory(recs_a);
-    BCLIBCFFI_free_trajectory(recs_b);
-    BCLIBCFFI_free_base_trajectory(dense_a);
-    BCLIBCFFI_free_base_trajectory(dense_b);
+    sc::free_trajectory(recs_a);
+    sc::free_trajectory(recs_b);
+    sc::free_base_trajectory(dense_a);
+    sc::free_base_trajectory(dense_b);
 }
 
-static void test_adaptive_method_rejected()
+static void test_adaptive_method_counts()
 {
-    BCLIBCFFI_Shot s = make_shot(BCLIBCFFI_INTEGRATION_DORMAND_PRINCE);
-    BCLIBCFFI_TrajectoryRequest req{1000.0, 1000.0, 0.0, 0};
+    // v3 has no fixed-step-only restriction: the engine takes any method, an adaptive one at its default tolerances.
+    sc::Shot s = make_shot(BCLIBCFFI_INTEGRATION_DORMAND_PRINCE);
+    sc::TrajectoryRequest req{1000.0, 1000.0, 0.0, 0};
     BCLIBCFFI_TrajectoryData *recs = nullptr;
-    BCLIBCFFI_DenseStep *dense = nullptr;
+    sc::DenseStep *dense = nullptr;
     int32_t n = -1, dn = -1, reason = -1;
-    BCLIBCFFI_StepStats stats{-1, -1};
+    sc::StepStats stats{-1, -1};
     BCLIBCFFI_Error err;
-    const int32_t st = BCLIBCFFI_integrate_dense_shot_stats(&s, &req, 0, &recs, &n, &dense, &dn, &reason, &stats, &err);
-    CHECK(st == BCLIBCFFI_ERR_GENERIC);
-    CHECK(stats.accepted == 0 && stats.rejected == 0);
+    const int32_t st = sc::integrate_dense_shot_stats(&s, &req, 0, &recs, &n, &dense, &dn, &reason, &stats, &err);
+    CHECK(st == BCLIBCFFI_OK);
+    CHECK(n > 0 && stats.accepted > 0 && stats.rejected == 0);
+    sc::free_trajectory(recs);
 }
 
 // The count is per call: two calls on the same shot report the same steps (no state carried over from the first).
 static void test_count_is_per_call()
 {
-    BCLIBCFFI_Shot s = make_shot(BCLIBCFFI_INTEGRATION_RK4);
-    BCLIBCFFI_TrajectoryRequest req{1000.0, 1000.0, 0.0, 0};
+    sc::Shot s = make_shot(BCLIBCFFI_INTEGRATION_RK4);
+    sc::TrajectoryRequest req{1000.0, 1000.0, 0.0, 0};
     int32_t counts[2] = {-1, -1};
     for (int k = 0; k < 2; ++k)
     {
         BCLIBCFFI_TrajectoryData *recs = nullptr;
         int32_t n = -1, reason = -1;
-        BCLIBCFFI_StepStats stats{-1, -1};
+        sc::StepStats stats{-1, -1};
         BCLIBCFFI_Error err;
-        CHECK(BCLIBCFFI_integrate_dense_shot_stats(&s, &req, 0, &recs, &n, nullptr, nullptr, &reason, &stats, &err) ==
+        CHECK(sc::integrate_dense_shot_stats(&s, &req, 0, &recs, &n, nullptr, nullptr, &reason, &stats, &err) ==
               BCLIBCFFI_OK);
         counts[k] = stats.accepted;
-        BCLIBCFFI_free_trajectory(recs);
+        sc::free_trajectory(recs);
     }
     CHECK(counts[0] > 0 && counts[0] == counts[1]);
 }
@@ -133,18 +136,18 @@ static void test_count_is_per_call()
 // uninitialized value from the engine.
 static void test_zero_step_reports_zero()
 {
-    BCLIBCFFI_Shot s = make_shot(BCLIBCFFI_INTEGRATION_EULER);
+    sc::Shot s = make_shot(BCLIBCFFI_INTEGRATION_EULER);
     s.config.cStepMultiplier = 0.0;
-    BCLIBCFFI_TrajectoryRequest req{1000.0, 1000.0, 0.0, 0};
+    sc::TrajectoryRequest req{1000.0, 1000.0, 0.0, 0};
     BCLIBCFFI_TrajectoryData *recs = nullptr;
     int32_t n = -1, reason = -1;
-    BCLIBCFFI_StepStats stats{-1, -1};
+    sc::StepStats stats{-1, -1};
     BCLIBCFFI_Error err;
-    const int32_t st = BCLIBCFFI_integrate_dense_shot_stats(&s, &req, 0, &recs, &n, nullptr, nullptr, &reason, &stats, &err);
+    const int32_t st = sc::integrate_dense_shot_stats(&s, &req, 0, &recs, &n, nullptr, nullptr, &reason, &stats, &err);
     CHECK(st == BCLIBCFFI_OK);
     CHECK(stats.accepted == 0);
     CHECK(stats.rejected == 0);
-    BCLIBCFFI_free_trajectory(recs);
+    sc::free_trajectory(recs);
 }
 
 int main()
@@ -154,7 +157,7 @@ int main()
     test_same_records_and_step_count(BCLIBCFFI_INTEGRATION_VELOCITY_VERLET);
     test_count_is_per_call();
     test_zero_step_reports_zero();
-    test_adaptive_method_rejected();
+    test_adaptive_method_counts();
     if (failures)
     {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
