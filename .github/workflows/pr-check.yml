@@ -138,9 +138,9 @@ jobs:
   sanitizers:
     name: ASan + UBSan
     runs-on: ubuntu-latest
-    # The job took 58 to 79 minutes on one thread before ctest ran in parallel (two single tests took 25 and 29 minutes of it, see the
-    # roadmap, phase 6); the limit (R10) makes a hang fail in 90 minutes with its name instead of after the 6 hours of the default.
-    timeout-minutes: 90
+    # The fast subset: the C ABI tests and the leak loops (label c_abi) and the ffi export/header/shared-object tests. The full run
+    # (about an hour: two single tests took 25 and 29 minutes of it, see the roadmap, phase 6) is sanitizers-nightly.yml.
+    timeout-minutes: 30
     env:
       SANITIZE: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined
       ASAN_OPTIONS: detect_leaks=1
@@ -151,23 +151,13 @@ jobs:
 
       # The C ABI hands raw arrays and malloc'ed buffers across the boundary: leaks, overruns and UB show up here
       # and nowhere else (Release hides them, assert() is compiled out).
-      - name: C++ tests under ASan and UBSan
+      - name: C ABI tests under ASan and UBSan
         run: |
           cmake -S . -B build/san -DCMAKE_BUILD_TYPE=Debug -DBCLIBC_BUILD_TESTS=ON \
             -DCMAKE_C_FLAGS="$SANITIZE" -DCMAKE_CXX_FLAGS="$SANITIZE" -DCMAKE_EXE_LINKER_FLAGS="$SANITIZE" -DCMAKE_SHARED_LINKER_FLAGS="$SANITIZE"
           cmake --build build/san -j"$(nproc)"
-          # the C ABI consumers and the leak loops first (label c_abi, short): a leak or an overrun in the ABI fails the job early
           ctest --test-dir build/san --output-on-failure --timeout 1800 -L c_abi
-          # the rest side by side: the long tests are split in parts (one ctest entry each) so that the job takes as long as its
-          # longest part, not the sum of them
-          ctest --test-dir build/san --output-on-failure --timeout 1800 --parallel "${NUMBER_OF_PROCESSORS:-$(nproc)}" -LE c_abi
-
-      - name: tiny_bclibc identity test under ASan and UBSan
-        run: |
-          cmake -S tiny_bclibc -B build/san-identity -DCMAKE_BUILD_TYPE=Debug -DTINY_BCLIBC_BUILD_IDENTITY_TEST=ON \
-            -DCMAKE_C_FLAGS="$SANITIZE" -DCMAKE_CXX_FLAGS="$SANITIZE" -DCMAKE_EXE_LINKER_FLAGS="$SANITIZE"
-          cmake --build build/san-identity -j"$(nproc)"
-          build/san-identity/tests/test_identity
+          ctest --test-dir build/san --output-on-failure --timeout 1800 -R "bclibc_ffi_v3_header|bclibc_test_ffi_v3_shared|bclibc_test_ffi_enums|bclibc_test_ffi_layout"
 
   packaging:
     name: Packaging (${{ matrix.os }})
