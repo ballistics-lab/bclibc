@@ -58,8 +58,8 @@ Extension of G9. The exts' `setup.py` sets `-ffp-contract=off` for gcc, clang, m
 missing it). Not verified: MSVC (x64 and ARM64) has no equivalent flag in the exts build and none in bclibc's CMake either; the
 exts add `/fp:precise` on ARM64 only, which does not by itself forbid contraction (`/fp:contract` is the switch that allows it).
 No Windows or ARM64 build or golden comparison was run, so bit-identical results on those targets are unproven. Emscripten/wasm
-has no FMA instruction, so the flag is not needed there. The header says nothing about contraction; the suggestion above (one
-sentence beside "compile the ffi sources into your module") stands, and the header was NOT touched in phase 7.
+has no FMA instruction, so the flag is not needed there. The header now has a comment-only paragraph ("Bit-identical results across builds", approved by the user): `-ffp-contract=off`
+for gcc/clang, MSVC unverified. No declaration was touched.
 
 ## G10. A `calc_step <= 0` is resolved by `set_shot` (wrapper rejects it)
 `BCLIBCFFI_Shot.calc_step <= 0` means "the method's default step" in `engine_set_shot`. The old exts passed `DEFAULT_TIME_STEP`
@@ -67,4 +67,4 @@ through unchanged: NaN stopped the integration with "Non-finite integration stat
 trajectory (no error, 0 steps). With the ABI, 0, a negative value and NaN all silently became the default step, which hides a bad
 setting. The wrapper now rejects the setting before `set_shot`: NaN raises `SolverRuntimeError` with the old text; 0 or negative
 raises `ValueError` (a deliberate change: the old empty result was a silent failure). +inf behaves as before (non-finite state).
-Suggestion for the header: say in the `calc_step` comment that NaN is not an error there and is resolved like 0.
+The header already documents a NaN `calc_step` as "the method default"; it does not say that 0 and negative values are resolved the same way, which is what hid the problem.
