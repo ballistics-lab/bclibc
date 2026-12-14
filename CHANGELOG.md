@@ -5,7 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.0.0] - Unreleased (no tag yet)
+
+The C ABI v3 release: the version of the interface is `BCLIBCFFI_ABI_VERSION_*` = 3.0.0 from this header on; `BCLIBCFFI_get_version()` starts with
+it from the `v3.0.0` tag on (until then it is the git describe of the build). Nothing here is tagged or released.
 
 ### Changed (BREAKING: the C ABI)
 - **ABI v3 is the only C ABI.** The v2 interface is removed, and with it the `BCLIBCFFI_ShotProps` family (`BCLIBCFFI_ShotProps`, `BCLIBCFFI_Atmosphere`,
@@ -29,6 +32,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to re-integrate and return a point. The angle entries are unchanged.
 
 ### Added
+- Checks of the ABI contract that run as ctest entries on every platform of the tests job: `bclibc_ffi_projection` (every member of a core
+  row and of a core error payload is read by the FFI layer, every `BCLIBC_Error::Kind` has its case in `fail_core()`), `bclibc_no_err_generic`
+  (the reserved status name appears nowhere in `include/` or `src/`) and, with a 32-bit compiler, `bclibc_ffi_layout_c_i386` (the C99
+  layout test compiled for SysV i386).
+- CI: the layout test and the C ABI consumers also run on 32-bit targets, where `BCLIBCFFI_Shot` has another size (176 bytes with 8-byte
+  pointers, 168 on wasm32 and ARM32, 164 on SysV i386): ARM32 under qemu-user (job "ARM32 layout and C ABI"), Windows x86 with MSVC
+  (job "Windows x86 layout and C ABI"), and the wasm32 compile of the layout asserts in the "WASM (bare module)" workflow.
+- CI: the ASan + UBSan check on pull requests is the fast subset (label `c_abi`, the header, export, enum, layout and shared-object tests);
+  the full run is the nightly workflow `sanitizers-nightly.yml`. valgrind runs the C ABI engine tests and the leak loops (Linux x86-64
+  Release); every ctest entry has a `TIMEOUT`.
 - `tiny_bclibc_find_zero_angle_ridder` and `tiny_bclibc_find_zero_point_ridder`: the Ridder-only zero search of bclibc
   (`find_zero_angle_ridder`, `find_zero_point`) and Python (`find_zero_angle`, `find_zero_point`), without the Newton step. They run the
   maximum-range search first and return `TINY_BCLIBC_ERR_OUT_OF_RANGE` for a target beyond the maximum range or a start below
@@ -36,6 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The identity test compares both pairs with bclibc, including a start below the altitude limit.
 
 ### Fixed
+- The ABI unit (`src/ffi/bclibc_ffi.cpp`) compiles without the CMake-generated `bclibc/version.h`: a consumer that compiles it into its own
+  module gets the ABI version `MAJOR.MINOR.PATCH` as `BCLIBC_VERSION`. Behaviour with CMake is unchanged.
+- The ABI unit compiles on SysV i386 (Linux i686, Android x86), where a `double` in a struct is 4-aligned and `BCLIBC_TrajectoryData` is 124
+  bytes, not 128: the assert that pinned the core row to 128 bytes is now "the ABI row is 128 bytes and the core row fits in it" (nothing
+  copies the core row as a whole). No header declaration changed. Results on i686 are bit-identical to x86-64 only with SSE2 arithmetic
+  and `-ffp-contract=off`.
 - `find_max_range` (`bclibc` and `tiny_bclibc`) rejects a non-finite (NaN or infinite) angle bound for every look angle and cant, with the
   non-finite-state `SolverRuntimeError` ("Non-finite integration state ..."; tiny: `TINY_BCLIBC_ERR_RUNTIME`). The cant clip (`fmin`/`fmax` drop a
   NaN), the downhill "no crossing" answer and the near-vertical shortcut used to swallow such a bound and answer a range of 0 ft. Finite empty or
@@ -318,6 +337,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   velocities, drag tables, look angles and integrators; the cutoff; recorded zeros of far targets), and the `tiny_bclibc` identity test.
 
 ### Documentation
+- The header `include/bclibc/ffi/bclibc_ffi.h` and the README ("FFI API", "Conventions for bindings") state the rules of the interface in one place:
+  the lifetime of borrowed memory (`*out_records` until the next `integrate` on the engine, the `Shot` pointers during `set_shot` only,
+  the `traj_seq_data` view until `append`, `integrate` into the sequence or destroy), thread safety (one thread per engine), the aim that the
+  search operations overwrite, verbatim error messages and the prefix strip rule that wrappers apply to `engine_*` messages only, finite-math
+  builds only (no `-ffast-math`), the default gravity (-9.80665 / 0.3048 ft/s^2) and `-ffp-contract=off` for bit-identical results.
 - `tiny_bclibc/README.md` ("Deliberate differences"): the single-precision (float32) time grid. Time-grid rows are exact to float32
   rounding and the schedule accumulates `time_of_last += time_step` in `real_t`, so the error grows on long trajectories with a small
   `time_step` (about 1.7e-4 s at dt = 0.01 s over 6000 m); double builds are exact to about 1e-13. No code change.
