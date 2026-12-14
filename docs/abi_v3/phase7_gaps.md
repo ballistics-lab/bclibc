@@ -78,7 +78,7 @@ assert was stricter than the code: it now asserts the ABI row is 128 bytes and t
 15 doubles. No header declaration changed: the hand padding already made every ABI struct's size and member offsets target
 independent, with one documented exception (a struct that holds pointers: `BCLIBCFFI_Shot` is 176 / 168 / 164 bytes, see the header).
 Compiled and measured with g++ -m32 (SysV i386; `-m32 -malign-double` stands in for the 8-aligned 32-bit targets, armv7, wasm32 and
-win32 were not compiled): core row 128/124/128, ABI row 128 everywhere, Error 744, Config 56, Shot 176/164/168. The whole ctest suite
+win32 were not compiled; since phase 8 ARM32 under qemu and wasm32 are compiled in CI, and the MSVC x86 job is informational/unverified): core row 128/124/128, ABI row 128 everywhere, Error 744, Config 56, Shot 176/164/168. The whole ctest suite
 (93 tests, `-m32 -msse2 -mfpmath=sse -ffp-contract=off`) passes. Without `-msse2 -mfpmath=sse` the x87 FPU is used (the i686 default) and
 `bclibc_test_ffi_c99_consumer` and `bclibc_test_ffi_helpers` fail on bit-exact comparisons: results on i686 are not bit-identical to
 x86_64 unless the consumer builds with SSE2 (the same class of requirement as G9). The CMake build now adds `-msse2 -mfpmath=sse` for 32-bit x86 gcc/clang
