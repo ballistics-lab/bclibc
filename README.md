@@ -377,6 +377,24 @@ of error of the C++ API has a code of its own: the solver kinds (`_OUT_OF_RANGE`
 `f64_1`, `f64_2` and `i32_0` hold for each code is the table at `BCLIBCFFI_Status` in the header. A binding that generates
 its declarations from the header without a C preprocessor defines `BCLIBC_FFI_PARSE_ONLY` first: `BCLIBC_API` is then empty.
 
+**Conventions for bindings** (the full text is the header comment of `bclibc_ffi.h`):
+
+- *Borrowed memory.* `*out_records` of `BCLIBCFFI_engine_integrate` points into the engine and is valid until the next `integrate` on the
+  same engine (whether it succeeds or fails) or `engine_destroy`; nothing else invalidates it. The pointers of a `BCLIBCFFI_Shot`
+  (`mach_data`, `cd_data`, `winds`) are read during `engine_set_shot` only. The view of `BCLIBCFFI_traj_seq_data` is invalidated by `append`,
+  by an `integrate` into the sequence and by destroy. `BCLIBCFFI_get_version()` is a static string. Copy what must outlive these.
+- *Threads.* Distinct engines and sequences may be used from any threads; one engine is used by one thread at a time (that includes reading
+  `*out_records` while another thread integrates). A sequence allows concurrent reads, not an `append` or an `integrate` into it.
+  `*_destroy` may run on any thread but never concurrently with another call on the handle. The library has no global mutable state.
+- *Aim.* The search operations (`error_at_distance`, `range_for_angle`, `find_max_range`, the zero searches) overwrite the engine's shot aim;
+  call `set_shot` again before an `integrate` that follows one. The engine configuration is never changed by an operation.
+- *Messages.* `BCLIBCFFI_Error.message` is the core's text verbatim, including its `Value error (` / `Runtime error (` prefixes (the gravity
+  and `find_apex` texts). A wrapper that wants the pure-Python text strips the prefix and the last `)` itself, for the `engine_*` calls only
+  (the sequence and interpolation messages are passed through); the exact rule and its test vectors are in the header.
+- *Numbers.* Build the library and every consumer without `-ffast-math`, `-Ofast` and `-ffinite-math-only` (NaN is used as "not set", and the
+  core checks for NaN and Inf). For bit-identical results across builds use `-ffp-contract=off` (and SSE2 arithmetic on i686). The default
+  gravity is `-9.80665 / 0.3048` = -32.17404855643044 ft/s^2 (negative, y up); an operation rejects a zero, positive or non-finite value.
+
 `BCLIBCFFI_Shot` takes raw user-facing units (`temp_c`, `pressure_hpa`, `latitude_deg`, `azimuth_deg`, parallel
 `mach_data` / `cd_data` arrays; the config and the method are engine state, not part of the shot). All atmosphere density,
 Coriolis trigonometry, PCHIP drag curve and cant pre-computation are performed inside C++ by `BCLIBC_Shot::to_shot_props()`.
@@ -433,8 +451,9 @@ dumpbin /exports build\bin\Release\bclibc_ffi.dll
 
 | Workflow | Trigger | Description |
 |---|---|---|
-| `pr-check.yml` | PR to `main`/`develop` | Builds on Linux, macOS, Windows × Debug/Release |
-| `wasm-bare.yml` | PR touching `src`/`include`/`cmake`/... | Builds the bare wasm module with both toolchains, runs `parity.py` |
+| `pr-check.yml` | PR to `main`/`develop` | Builds on Linux, macOS, Windows (x64, ARM64) × Debug/Release; the ctest suite with valgrind on the C ABI; `tiny_bclibc` in single precision; the ASan + UBSan fast subset; ARM32 (qemu-user) and Windows x86 layout and C ABI tests; packaging; no exceptions or RTTI in the core |
+| `sanitizers-nightly.yml` | Nightly, manual | The full ASan + UBSan run (every ctest entry and the `tiny_bclibc` identity test); not a required check |
+| `wasm-bare.yml` | PR touching `src`/`include`/`cmake`/... | Builds the bare wasm module with both toolchains, runs `parity.py`, compiles the layout asserts for wasm32 |
 | `build-libs.yml` | Manual | Build specific platform (including wasm) and upload artifacts |
 | `release.yml` | Push tag `v*` | Builds all platforms (including wasm) and creates GitHub Release |
 
