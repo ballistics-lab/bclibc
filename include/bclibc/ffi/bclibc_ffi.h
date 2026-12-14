@@ -86,6 +86,14 @@
  * that builds code against it: the core emits a compile-time warning for them, it does not stop the build. A consumer's
  * build files must not pass those flags.
  *
+ * Bit-identical results across builds
+ * ------------------------------------
+ * A fused multiply-add changes the last bit of a result, so two builds of the same core agree bit for bit only when
+ * neither contracts floating-point expressions. bclibc's own CMake build passes `-ffp-contract=off` (gcc and clang), and a
+ * consumer that compiles the ffi sources and the core into its own module should pass it as well to get the same numbers
+ * as the library and as the other bindings. MSVC (x64 and ARM64) has no equivalent switch used by this project and is
+ * unverified: no MSVC build was compared bit for bit.
+ *
  * Error messages are verbatim
  * ---------------------------
  * `BCLIBCFFI_Error.message` is the core's `what()` text, byte for byte (ASCII, truncated to 511 bytes). The ABI does

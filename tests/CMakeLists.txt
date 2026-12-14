@@ -670,3 +670,34 @@ if(NOT MSVC)
                 -I${BCLIBC_INCLUDE_DIR} "${CMAKE_CURRENT_BINARY_DIR}/fast_math_probe.cpp")
     set_tests_properties(fast_math_warns PROPERTIES PASS_REGULAR_EXPRESSION "ffast-math.*unsupported" TIMEOUT 60)
 endif()
+
+# SysV i386 (Linux i686 wheels, Android x86): a double inside a struct is 4-aligned there, so the core's own structs are smaller than
+# on every other target (BCLIBC_TrajectoryData is 124 bytes, not 128). The static_asserts that pin the core against the ABI structs
+# (bclibc_ffi_detail.hpp, bclibc_ffi.cpp) and the layout table (BCLIBCFFI_get_layout) must hold there too: the ABI unit and the layout
+# test are compiled with -m32 (syntax only, nothing is linked or run, so the 32-bit libraries are not needed, only the 32-bit headers:
+# gcc-multilib / g++-multilib on Debian and Ubuntu). Registered only where the compiler takes -m32 and finds its headers;
+# BCLIBC_REQUIRE_M32=ON (CI, ubuntu-latest) makes the lack a configure error.
+option(BCLIBC_REQUIRE_M32 "Fail to configure when the -m32 layout check cannot be built" OFF)
+set(_m32_ok FALSE)
+if((CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT APPLE AND NOT WIN32)
+    include(CheckCXXSourceCompiles)
+    set(_saved_flags "${CMAKE_REQUIRED_FLAGS}")
+    set(CMAKE_REQUIRED_FLAGS "-m32")
+    set(_saved_ttt "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY) # compile only: the 32-bit libraries are not needed
+    check_cxx_source_compiles("#include <cstdint>\n#include <type_traits>\nstatic_assert(sizeof(int) == 4, \"\");\nint f() { return 0; }" BCLIBC_M32_SYNTAX_OK)
+    set(CMAKE_REQUIRED_FLAGS "${_saved_flags}")
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE "${_saved_ttt}")
+    set(_m32_ok ${BCLIBC_M32_SYNTAX_OK})
+endif()
+if(_m32_ok)
+    add_test(NAME bclibc_ffi_layout_i386
+        COMMAND ${CMAKE_CXX_COMPILER} -m32 -std=c++17 -fsyntax-only -I "${BCLIBC_INCLUDE_DIR}" -I "${BCLIBC_SRC_DIR}"
+                "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp")
+    set_tests_properties(bclibc_ffi_layout_i386 PROPERTIES TIMEOUT 300)
+elseif(BCLIBC_REQUIRE_M32)
+    message(FATAL_ERROR "BCLIBC_REQUIRE_M32: the compiler cannot compile with -m32 (install g++-multilib)")
+else()
+    message(STATUS "bclibc_ffi_layout_i386 not registered: no -m32 support (gcc-multilib / g++-multilib)")
+endif()

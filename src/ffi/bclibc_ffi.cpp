@@ -28,7 +28,20 @@
 #include "bclibc/traj_data.hpp"
 #include "bclibc/tsitouras.hpp"
 #include "bclibc/velocity_verlet.hpp"
-#include "bclibc/version.h" // the generated file: BCLIBC_VERSION
+// BCLIBC_VERSION comes from the file that CMake generates (version.h.in). A consumer that compiles this unit into its own
+// module without CMake (a Python extension, for one) may not have it: the string is then the ABI version of the header,
+// which is what `BCLIBCFFI_get_version` promises to start with from the v3.0.0 tag on.
+#if defined(__has_include)
+#if __has_include("bclibc/version.h")
+#include "bclibc/version.h"
+#endif
+#endif
+#ifndef BCLIBC_VERSION
+#define BCLIBC_STR_(x) #x
+#define BCLIBC_STR(x) BCLIBC_STR_(x)
+#define BCLIBC_VERSION                                                                                        \
+    BCLIBC_STR(BCLIBCFFI_ABI_VERSION_MAJOR) "." BCLIBC_STR(BCLIBCFFI_ABI_VERSION_MINOR) "." BCLIBC_STR(BCLIBCFFI_ABI_VERSION_PATCH)
+#endif
 
 namespace
 {
