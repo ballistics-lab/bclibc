@@ -708,6 +708,13 @@ if(_m32_ok)
         COMMAND ${CMAKE_CXX_COMPILER} -m32 -std=c++17 -fsyntax-only -I "${BCLIBC_INCLUDE_DIR}" -I "${BCLIBC_SRC_DIR}"
                 "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp")
     set_tests_properties(bclibc_ffi_layout_i386 PROPERTIES TIMEOUT 300)
+    # The C99 layout test (every offset and size of the ABI structs, 164 bytes for BCLIBCFFI_Shot on i386) compiled for i386 too.
+    if(CMAKE_C_COMPILER)
+        add_test(NAME bclibc_ffi_layout_c_i386
+            COMMAND ${CMAKE_C_COMPILER} -m32 -std=c99 -Wall -Wextra -pedantic -Werror -fsyntax-only -I "${BCLIBC_INCLUDE_DIR}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/test_ffi_layout.c")
+        set_tests_properties(bclibc_ffi_layout_c_i386 PROPERTIES TIMEOUT 120)
+    endif()
 elseif(BCLIBC_REQUIRE_M32)
     message(FATAL_ERROR "BCLIBC_REQUIRE_M32: the compiler cannot compile with -m32 (install g++-multilib)")
 else()
