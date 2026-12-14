@@ -13,6 +13,7 @@ on:
       - "CMakeLists.txt"
       - "Makefile"
       - "tests/wasm_parity/**"
+      - "tests/test_ffi_layout.c"
       - ".github/workflows/wasm-bare.yml"
   workflow_dispatch:
   workflow_call:
@@ -88,6 +89,14 @@ jobs:
       - name: Install zig
         if: matrix.toolchain == 'zig'
         run: uv pip install ziglang
+
+      # The C99 layout test is a set of compile-time asserts: built for wasm32 it pins every offset and size there (4-byte pointers,
+      # 8-byte doubles: BCLIBCFFI_Shot is 168 bytes). parity.py checks get_layout() of the module at run time.
+      - name: Layout asserts compile for wasm32
+        if: matrix.toolchain == 'zig'
+        run: |
+          mkdir -p build
+          python -m ziglang cc -target wasm32-wasi -std=c99 -Wall -Wextra -pedantic -Werror -Iinclude -c tests/test_ffi_layout.c -o build/layout_wasm32.o
 
       - name: Build the module
         run: |
