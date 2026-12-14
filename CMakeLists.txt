@@ -4,6 +4,16 @@ project(bclibc LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# 32-bit x86 (Linux i686, Android x86, or -m32 on an x86-64 host): gcc and clang default to the x87 FPU there (80-bit intermediates,
+# double rounding), which gives other results than every other target. SSE2 (on every x86 CPU a current system runs on) is the same
+# arithmetic as x86-64, bit for bit (with -ffp-contract=off below). MSVC x86 compiles for SSE2 by default. Applied to the tests too:
+# without it test_ffi_c99_consumer and test_ffi_helpers fail on bit-exact comparisons (docs/abi_v3/phase7_gaps.md, G11).
+if(NOT MSVC AND NOT APPLE AND CMAKE_SIZEOF_VOID_P EQUAL 4
+   AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android|FreeBSD|NetBSD|OpenBSD)$"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86|x86_64|AMD64|amd64)$")
+    add_compile_options(-msse2 -mfpmath=sse)
+endif()
+
 # ============================================================================
 # Options
 # ============================================================================
