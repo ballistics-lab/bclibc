@@ -84,5 +84,5 @@ win32 were not compiled): core row 128/124/128, ABI row 128 everywhere, Error 74
 x86_64 unless the consumer builds with SSE2 (the same class of requirement as G9). The CMake build now adds `-msse2 -mfpmath=sse` for 32-bit x86 gcc/clang
 targets (Linux, Android, BSD; not MSVC, which defaults to SSE2, nor wasm or ARM): with them 94/94 ctest entries pass at `-m32` and the recorded dense streams of the
 golden test are bit-identical to x86_64 in 1775 of 1782 cases (without them 1 of 1782); the other 7, all adaptive methods, differ in the last bits and stay within the
-tolerance (probably the 32-bit glibc libm, not the compiler flags: not investigated). A consumer that does not use this CMake file adds the flags itself (py exts: `setup.py`). New ctest `bclibc_ffi_layout_i386` compiles the
+tolerance (probably the 32-bit glibc libm, not the compiler flags: not investigated). `tiny_bclibc/CMakeLists.txt` (a separate CMake project, not inherited) adds the same flags, on its `tiny_bclibc_headers` interface target too. A consumer that does not use this CMake file adds the flags itself (py exts: `setup.py`). New ctest `bclibc_ffi_layout_i386` compiles the
 ABI unit with `-m32 -fsyntax-only` (registered when the compiler takes -m32; CI requires it on ubuntu-latest).

@@ -30,6 +30,18 @@ project(tiny_bclibc
 
 message(STATUS "tiny_bclibc version: ${TINY_BCLIBC_VERSION}")
 
+# 32-bit x86 (Linux i686, Android x86, or -m32 on an x86-64 host): gcc and clang default to the x87 FPU there (80-bit intermediates,
+# double rounding), which gives other results than every other target. SSE2 is the same arithmetic as x86-64, bit for bit. This is a
+# separate CMake project, so the top-level CMakeLists.txt does not reach it (PR #56, docs/abi_v3/phase7_gaps.md, G11). Header-only
+# consumers compile the implementation themselves, so tiny_bclibc_headers carries the flags too (below, after it is defined).
+set(TINY_BCLIBC_X86_SSE2 OFF)
+if(NOT MSVC AND NOT APPLE AND CMAKE_SIZEOF_VOID_P EQUAL 4
+   AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android|FreeBSD|NetBSD|OpenBSD)$"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86|x86_64|AMD64|amd64)$")
+    set(TINY_BCLIBC_X86_SSE2 ON)
+    add_compile_options(-msse2 -mfpmath=sse)
+endif()
+
 # ── Options ──────────────────────────────────────────────────────────
 option(TINY_BCLIBC_SINGLE_PRECISION   "Use float instead of double"        OFF)
 option(TINY_BCLIBC_BUILD_SHARED       "Build shared library"               OFF)
@@ -51,6 +63,10 @@ target_include_directories(tiny_bclibc_headers INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>
     $<INSTALL_INTERFACE:include>)
+
+if(TINY_BCLIBC_X86_SSE2)
+    target_compile_options(tiny_bclibc_headers INTERFACE -msse2 -mfpmath=sse)
+endif()
 
 if(TINY_BCLIBC_SINGLE_PRECISION)
     target_compile_definitions(tiny_bclibc_headers INTERFACE TINY_BCLIBC_SINGLE_PRECISION)
