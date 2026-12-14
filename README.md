@@ -451,7 +451,7 @@ dumpbin /exports build\bin\Release\bclibc_ffi.dll
 
 | Workflow | Trigger | Description |
 |---|---|---|
-| `pr-check.yml` | PR to `main`/`develop` | Builds on Linux, macOS, Windows (x64, ARM64) × Debug/Release; the ctest suite with valgrind on the C ABI; `tiny_bclibc` in single precision; the ASan + UBSan fast subset; ARM32 (qemu-user) and Windows x86 layout and C ABI tests; packaging; no exceptions or RTTI in the core |
+| `pr-check.yml` | PR to `main`/`develop` | Builds on Linux, macOS, Windows (x64, ARM64) × Debug/Release; the ctest suite with valgrind on the C ABI; `tiny_bclibc` in single precision; the ASan + UBSan fast subset; ARM32 (qemu-user) layout and C ABI tests, and the same for Windows x86 (informational, `continue-on-error`); packaging; no exceptions or RTTI in the core |
 | `sanitizers-nightly.yml` | Nightly, manual | The full ASan + UBSan run (every ctest entry and the `tiny_bclibc` identity test); not a required check |
 | `wasm-bare.yml` | PR touching `src`/`include`/`cmake`/... | Builds the bare wasm module with both toolchains, runs `parity.py`, compiles the layout asserts for wasm32 |
 | `build-libs.yml` | Manual | Build specific platform (including wasm) and upload artifacts |

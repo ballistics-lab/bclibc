@@ -201,6 +201,8 @@ jobs:
     name: Windows x86 layout and C ABI (MSVC)
     runs-on: windows-latest
     timeout-minutes: 45
+    # Informational until it has been green several times: MSVC x86 libm may differ in the bit-exact consumer tests (as G11 did for i686).
+    continue-on-error: true
     defaults:
       run:
         shell: bash
