@@ -167,6 +167,55 @@ jobs:
           ctest --test-dir build/san --output-on-failure --timeout 1800 -L c_abi
           ctest --test-dir build/san --output-on-failure --timeout 1800 -R "bclibc_ffi_v3_header|bclibc_test_ffi_v3_shared|bclibc_test_ffi_enums|bclibc_test_ffi_layout"
 
+  # The struct sizes depend on the target (BCLIBCFFI_Shot is 176 bytes with 8-byte pointers, 168 on wasm32 and ARM32, 164 on SysV i386;
+  # the tests job covers i386 by a compile-only check). ARM32 is built with a cross compiler and the layout test, the C99 consumer, the
+  # enum test and the shared-object test run under qemu-user, so the offsets and get_layout() are checked on a real 32-bit target.
+  # wasm32 is covered by the "WASM (bare module)" workflow, MSVC x86 by the job below.
+  cross-arm32:
+    name: ARM32 layout and C ABI (qemu-user)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Cross compiler and qemu-user
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -o Acquire::Retries=3 --no-install-recommends g++-arm-linux-gnueabihf qemu-user
+
+      - name: Cross-build the ABI and its C tests for armhf
+        run: |
+          cmake -S . -B build/arm32 -DCMAKE_BUILD_TYPE=Release -DBCLIBC_BUILD_TESTS=ON \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=arm \
+            -DCMAKE_C_COMPILER=arm-linux-gnueabihf-gcc -DCMAKE_CXX_COMPILER=arm-linux-gnueabihf-g++ \
+            "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-arm;-L;/usr/arm-linux-gnueabihf"
+          cmake --build build/arm32 --parallel --target bclibc_test_ffi_layout bclibc_test_ffi_c99_consumer bclibc_test_ffi_v3_shared bclibc_test_ffi_enums
+
+      - name: Run them under qemu-user
+        run: ctest --test-dir build/arm32 --output-on-failure --timeout 600 -R "^bclibc_test_ffi_(layout|c99_consumer|v3_shared|enums)$"
+
+  # MSVC for x86 (Win32): 4-byte pointers, 8-byte doubles; the other Windows jobs build x64 and ARM64 only. The ABI unit, the layout test
+  # and the C ABI consumers are built as Win32 and run on the x64 runner.
+  windows-x86:
+    name: Windows x86 layout and C ABI (MSVC)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Build the ABI and its C tests as Win32
+        run: |
+          cmake -S . -B build/win32 -A Win32 -DBCLIBC_BUILD_TESTS=ON
+          cmake --build build/win32 --config Release --parallel --target bclibc_test_ffi_layout bclibc_test_ffi_c99_consumer bclibc_test_ffi_v3_shared bclibc_test_ffi_enums
+
+      - name: Run them
+        run: ctest --test-dir build/win32 -C Release --output-on-failure --timeout 600 -R "^bclibc_test_ffi_(layout|c99_consumer|v3_shared|enums)$"
+
   packaging:
     name: Packaging (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
