@@ -84,6 +84,7 @@ add_test(NAME bclibc_test_ffi_fixed_stats COMMAND bclibc_test_ffi_fixed_stats)
 #   test_ffi_engine.cpp    the 45 signatures of plan 1.5 at compile time and the direct-core oracle (see the block below)
 #   check_ffi_v3_header.cmake  header text: 45 symbols, no ERR_GENERIC, no removed v2 types, no v2 coexistence remnant
 #   check_ffi_exports.cmake    the shared library exports exactly those 45 names (Linux, version script)
+#   check_ffi_projection.cmake every core row / error-payload member is read by the FFI layer; check_no_err_generic.cmake
 # ---------------------------------------------------------------------------------------------------------------------
 set(BCLIBCFFI_HEADER "${BCLIBC_INCLUDE_DIR}/bclibc/ffi/bclibc_ffi.h")
 
@@ -238,6 +239,17 @@ add_test(NAME bclibc_ffi_v3_header_text
     COMMAND ${CMAKE_COMMAND} -DHEADER=${BCLIBCFFI_HEADER}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_v3_header.cmake")
 set_tests_properties(bclibc_ffi_v3_header_text PROPERTIES TIMEOUT 60)
+
+# Static gates of roadmap phase 8 (plan 4.6): every core row and error-payload member is read by the FFI layer (the projection
+# check), and the reserved status name appears nowhere in include/ or src/.
+add_test(NAME bclibc_ffi_projection
+    COMMAND ${CMAKE_COMMAND} -DINCLUDE_DIR=${BCLIBC_INCLUDE_DIR} -DSRC_DIR=${BCLIBC_SRC_DIR}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_ffi_projection.cmake")
+set_tests_properties(bclibc_ffi_projection PROPERTIES TIMEOUT 60)
+add_test(NAME bclibc_no_err_generic
+    COMMAND ${CMAKE_COMMAND} -DINCLUDE_DIR=${BCLIBC_INCLUDE_DIR} -DSRC_DIR=${BCLIBC_SRC_DIR}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_no_err_generic.cmake")
+set_tests_properties(bclibc_no_err_generic PROPERTIES TIMEOUT 60)
 
 # The shared library exports the 45 names of the header.
 #  - Linux, non-Debug: EXACTLY those (the version script, the top-level CMakeLists.txt; a Debug build has no script and exports
