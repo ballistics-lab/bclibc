@@ -45,8 +45,12 @@ namespace bclibcffi
         constexpr std::size_t kTrajRowDoubles = offsetof(BCLIBCFFI_TrajectoryData, flag);
 #define BCLIBC_ROW_OFF(m) \
         static_assert(offsetof(BCLIBC_TrajectoryData, m) == offsetof(BCLIBCFFI_TrajectoryData, m), "TrajectoryData layout: " #m)
-        static_assert(sizeof(BCLIBC_TrajectoryData) == sizeof(BCLIBCFFI_TrajectoryData) && sizeof(BCLIBCFFI_TrajectoryData) == 128,
-                      "TrajectoryData: the core row and the ABI row are both 128 bytes");
+        // The ABI row is 128 bytes on every target (`reserved` pads it). The core row is 128 bytes where double is 8-aligned in a
+        // struct and 124 on SysV i386 (4-aligned double, no tail padding): so only "not larger" is asserted for the core. Nothing
+        // copies the core row as a whole: to_c copies the bytes up to the flag and writes `flag` and `reserved` itself.
+        static_assert(sizeof(BCLIBCFFI_TrajectoryData) == 128 && sizeof(BCLIBC_TrajectoryData) <= sizeof(BCLIBCFFI_TrajectoryData) &&
+                          sizeof(BCLIBC_TrajectoryData) >= offsetof(BCLIBC_TrajectoryData, flag) + sizeof(int32_t),
+                      "TrajectoryData: the ABI row is 128 bytes on every target and the core row fits in it");
         static_assert(std::is_trivially_copyable<BCLIBC_TrajectoryData>::value && std::is_trivially_copyable<BCLIBCFFI_TrajectoryData>::value,
                       "TrajectoryData rows are copied with memcpy");
         static_assert(sizeof(BCLIBC_TrajFlag) == sizeof(int32_t) && sizeof(double) == 8, "TrajectoryData: the flag is a 4-byte int");

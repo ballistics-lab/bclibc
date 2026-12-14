@@ -68,3 +68,18 @@ trajectory (no error, 0 steps). With the ABI, 0, a negative value and NaN all si
 setting. The wrapper now rejects the setting before `set_shot`: NaN raises `SolverRuntimeError` with the old text; 0 or negative
 raises `ValueError` (a deliberate change: the old empty result was a silent failure). +inf behaves as before (non-finite state).
 The header already documents a NaN `calc_step` as "the method default"; it does not say that 0 and negative values are resolved the same way, which is what hid the problem.
+
+## G11. The core row is 124 bytes on SysV i386, and the ABI unit did not compile there (fixed here; found by the py i686 wheel CI)
+`BCLIBC_TrajectoryData` (15 doubles and a 4-byte flag, no tail padding) is 128 bytes where a double in a struct is 8-aligned
+(x86_64, aarch64, ARM32 EABI, wasm32, MSVC x86) and 124 bytes on SysV i386 (Linux i686, Android x86), where it is 4-aligned.
+`bclibc_ffi_detail.hpp` asserted `sizeof(core row) == sizeof(ABI row) == 128`, so the unit failed to compile for i686 ("124 == 128").
+Nothing copies the core row as a whole (`to_c` and `from_c` copy the bytes up to the flag and set `flag` and `reserved`), so the
+assert was stricter than the code: it now asserts the ABI row is 128 bytes and the core row fits in it, with the flag after the
+15 doubles. No header declaration changed: the hand padding already made every ABI struct's size and member offsets target
+independent, with one documented exception (a struct that holds pointers: `BCLIBCFFI_Shot` is 176 / 168 / 164 bytes, see the header).
+Compiled and measured with g++ -m32 (SysV i386; `-m32 -malign-double` stands in for the 8-aligned 32-bit targets, armv7, wasm32 and
+win32 were not compiled): core row 128/124/128, ABI row 128 everywhere, Error 744, Config 56, Shot 176/164/168. The whole ctest suite
+(93 tests, `-m32 -msse2 -mfpmath=sse -ffp-contract=off`) passes. Without `-msse2 -mfpmath=sse` the x87 FPU is used (the i686 default) and
+`bclibc_test_ffi_c99_consumer` and `bclibc_test_ffi_helpers` fail on bit-exact comparisons: results on i686 are not bit-identical to
+x86_64 unless the consumer builds with SSE2 (the same class of requirement as G9). New ctest `bclibc_ffi_layout_i386` compiles the
+ABI unit with `-m32 -fsyntax-only` (registered when the compiler takes -m32; CI requires it on ubuntu-latest).

@@ -68,9 +68,17 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
+      # The 32-bit headers for the i386 layout check (ctest bclibc_ffi_layout_i386, compile only): SysV i386 aligns a double in a struct
+      # to 4 bytes, the one target where the core's own structs differ in size from the others (roadmap, G11).
+      - name: 32-bit headers (i386 layout check)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y -o Acquire::Retries=3 --no-install-recommends g++-multilib
+
       - name: Build and run the C++ tests
         run: |
-          cmake -S . -B build/tests -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DBCLIBC_BUILD_TESTS=ON
+          cmake -S . -B build/tests -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DBCLIBC_BUILD_TESTS=ON ${{ matrix.os == 'ubuntu-latest' && '-DBCLIBC_REQUIRE_M32=ON' || '' }}
           cmake --build build/tests --config ${{ matrix.build_type }} --parallel
           ctest --test-dir build/tests -C ${{ matrix.build_type }} --output-on-failure --timeout 1800 --parallel "${NUMBER_OF_PROCESSORS:-$(nproc)}"
 
