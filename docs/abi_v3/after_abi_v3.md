@@ -39,9 +39,48 @@ Speed: every wrapper is checked A/A against its previous build (no performance l
   the exts/ctypes/tiny READMEs, and the pinned-submodule notes. Check each page against the final behaviour (exact constants,
   Hermite interpolation, cant model and max-range bracket, protocol with 8 methods, ABI v3 exts, message prefixes), then `mkdocs build`.
 
-## 4. Open tails (only if the maintainer asks)
-- C41: Euler dense `get_at` velocity/mach differs from the Hermite row (2 xfail).
-- Lofted bracket: Python clips to the reachable elevation, the core does not (no result difference).
-- Other rounded constants (EngineProtocol docs, `.pyx` docstrings).
-- `InterceptionError.last_data` annotation says `BaseTrajData` (not true for cython); `.pyx` docstrings lack Raises sections.
-- tiny float tolerance margins are 1.6-4x; ARM or MSVC may need tuning.
+## 4. Open tails (non-blocking for v3.0.0)
+Small items left over after the v3 core. None changes the ABI or the behaviour. Each line: what; why it is left; where it lives;
+suggested owner/phase; **before the tag** or **after**. "Only if the maintainer asks" applies to every item.
+
+Core (bclibc):
+1. ctest lists `bclibc_test_ffi_engine` and `bclibc_test_ffi_traj_seq` as "Disabled". Intentional: the aggregates are replaced by per-suite
+   entries (`bclibc_test_ffi_engine_{matrix,chain,cases}`, `bclibc_test_ffi_traj_seq_{cases,dense,golden}`; commits f63d575 and a39106d).
+   Optional cosmetic fix: skip `add_test` for these two in the `foreach` loop and drop the two `DISABLED` properties
+   (`tests/CMakeLists.txt` lines ~173-209); the target list near line ~617 names executables, not ctest entries, and stays valid.
+   Owner: bclibc maintainer, phase 8 cleanup. After the tag.
+2. C41: Euler dense `get_at` velocity/mach differs from the Hermite row (2 xfail, also in pure Python Euler). Root cause not closed.
+   Lives in `decisions/c_register.md` (C41) and the py spec tests. Owner: core/py, phase 7 follow-up. After the tag.
+3. Lofted bracket: Python clips the bracket to the reachable elevation, the core does not (no result difference; the core uses the
+   lofted upper bound 89.9 deg, 7b32633). Left as is because results are equal. See `gap_audit.md` G11 and `plan.md` (find_zero); no
+   dedicated note on the clip itself, details in the phase7 notes (`phase7_gaps.md`). Owner: core, phase 7. After the tag.
+4. Float tolerance margins are 1.6-4x (tiny and ABI tests); ARM and MSVC may need tuning. The Win32 MSVC x86 job is informational
+   (`continue-on-error`) until it has several green runs. Bit-exact consumers may differ by libm (like G11 on i386, `phase7_gaps.md`).
+   MSVC x64/ARM64 has no `-ffp-contract=off` equivalent (G9, `phase7_gaps.md`). Owner: CI, phase 8. After the tag (tuning on demand).
+5. macOS Mach-O export check: `check_ffi_exports.cmake` has a `macho` mode (`nm -gU`: the 45 present, no other `BCLIBCFFI_` name), but the
+   `tests` matrix of `pr-check.yml` has no macOS and the check has never been seen to run there (only `make test` of the Packaging job).
+   Lives in `abi_v3_roadmap.md` (phase 8). Owner: CI, phase 8. After the tag.
+6. `bclibc-config.cmake` takes the version from `git describe` until the `v3.0.0` tag exists (same cause as section 1). Owner: maintainer
+   (tag). Resolves itself at the tag; **before the tag** only to re-check the produced version string.
+7. Rounded physical constants in docs: the located instances are the rounded unit entries of `decisions/c_register.md` C39 and
+   `decisions/docs_todo.md` (e) (py `unit.py`), plus EngineProtocol docs and `.pyx` docstrings. Unlocated: rounded physical constants in
+   docs, to be compared with the code (the core m/s to ft/s constant is 4e-12 off exact, C39, untouched). Owner: docs, phase 9. **Before the tag** if the docs ship with it,
+   otherwise after.
+8. Phase 8 leftovers: Windows and macOS sanitizers are not run in CI (open question of the roadmap); ARM32 can become a required check
+   after about 10 green runs; Win32 stays informational. Lives in `abi_v3_roadmap.md` (phase 8) and `pr-check.yml`. Owner: maintainer/CI.
+   After the tag.
+
+py-ballisticcalc (o-murphy/py-ballisticcalc), tracked here for visibility only:
+9. `InterceptionError.last_data` annotation says `BaseTrajData` (not true for cython); `.pyx` docstrings lack Raises sections.
+   Owner: py, phase 9. After the tag.
+10. `docs/concepts/engines.md` still lacks notes for the cant model (C37/C38) and the unit-constant list (`decisions/docs_todo.md`).
+    Owner: py docs, phase 9. **Before the tag** (part of the documentation refresh of section 3).
+11. 20 pre-existing `mkdocs --strict` warnings (the maintainer builds non-strict); `pre-commit.yml:72` uses `github.head_ref` inline
+    (actionlint finding, not ours). Owner: py maintainer. After.
+12. Unverified: other py CI jobs that install `autopxd2` (test groups) may also lack libclang, so `py_ballisticcalc.exts/tests/test_bindings.py`
+    could silently misbehave there; `exts-bindings.yml` now installs `libclang==18.1.1` (fix c440900, PR #396). Owner: py CI, phase 8.
+    **Before the tag** (a quick check of the workflows).
+
+Wrappers not started yet (section 2): ctypes (and moving the tiny ctypes driver into bclibc), js, tiny-wasm-py, micropython, Rust later.
+13. A per-wrapper conformance matrix is needed before the `v3.0.0` tag (section 2, item 7); the maintainer tags. Owner: maintainer, phases 7-9.
+    **Before the tag**.
