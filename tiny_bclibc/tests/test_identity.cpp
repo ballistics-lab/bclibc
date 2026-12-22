@@ -87,7 +87,8 @@ namespace
                                                     double pressure_hpa = G7_BASIC::PRESSURE_HPA,
                                                     double latitude_deg = G7_BASIC::LAT_DEG,
                                                     double azimuth_deg = G7_BASIC::AZ_DEG,
-                                                    double cant_angle_rad = G7_BASIC::CANT_ANGLE_RAD)
+                                                    double cant_angle_rad = G7_BASIC::CANT_ANGLE_RAD,
+                                                    double altitude_ft = G7_BASIC::ALT_FT)
     {
         init_g7_arrays();
 
@@ -102,7 +103,7 @@ namespace
         shot.twist_inch = G7_BASIC::TWIST_IN;
         shot.temp_c = G7_BASIC::TEMP_C;
         shot.pressure_hpa = pressure_hpa;
-        shot.altitude_ft = G7_BASIC::ALT_FT;
+        shot.altitude_ft = altitude_ft;
         shot.humidity = G7_BASIC::HUMIDITY;
         shot.mach_data = g_g7_mach;
         shot.cd_data = g_g7_cd;
@@ -222,7 +223,8 @@ namespace
                                     double pressure_hpa = G7_BASIC::PRESSURE_HPA,
                                     double latitude_deg = G7_BASIC::LAT_DEG,
                                     double azimuth_deg = G7_BASIC::AZ_DEG,
-                                    double cant_angle_rad = G7_BASIC::CANT_ANGLE_RAD)
+                                    double cant_angle_rad = G7_BASIC::CANT_ANGLE_RAD,
+                                    double altitude_ft = G7_BASIC::ALT_FT)
     {
         init_tb_g7_arrays();
 
@@ -245,7 +247,7 @@ namespace
         shot.twist_inch = G7_BASIC::TWIST_IN;
         shot.temp_c = G7_BASIC::TEMP_C;
         shot.pressure_hpa = pressure_hpa;
-        shot.altitude_ft = G7_BASIC::ALT_FT;
+        shot.altitude_ft = altitude_ft;
         shot.humidity = G7_BASIC::HUMIDITY;
         shot.mach_data = g_tb_mach;
         shot.cd_data = g_tb_cd;
@@ -1578,6 +1580,43 @@ static bool test_exact_cant_zero()
     return ok;
 }
 
+// The atmosphere of a row is taken at the absolute altitude alt0 + height (the Python spec, the integrators): a launch altitude of
+// 3000 m, a steep shot that climbs far above the muzzle. The density ratio of the rows is the same in both engines, and equals the
+// ISA closed form (from physical constants) of the base density and the height above the muzzle; bclibc used the height alone.
+static bool test_row_altitude_identity()
+{
+    constexpr double kElev = 40.0 * 0.017453292519943295;
+    constexpr double kAlt = 3000.0 / 0.3048;
+    constexpr double kPressure = 701.0;
+    bool ok = true;
+
+    bclibc::BCLIBC_BaseEngine bc_eng;
+    init_bclibc_engine(bc_eng, make_bclibc_shot_props(kElev, G7_BASIC::SIGHT_HT_FT, G7_BASIC::LOOK_ANGLE_RAD, kPressure,
+                                                      G7_BASIC::LAT_DEG, G7_BASIC::AZ_DEG, G7_BASIC::CANT_ANGLE_RAD, kAlt));
+    TINY_BCLIBC_CurvePoint tb_curve[kG7TableSize];
+    TINY_BCLIBC_ShotProps tb_props;
+    if (make_tiny_bclibc_shot_props(&tb_props, tb_curve, kElev, G7_BASIC::SIGHT_HT_FT, G7_BASIC::LOOK_ANGLE_RAD, kPressure,
+                                    G7_BASIC::LAT_DEG, G7_BASIC::AZ_DEG, G7_BASIC::CANT_ANGLE_RAD, kAlt) != TINY_BCLIBC_OK)
+        return false;
+
+    auto bc_traj = run_bclibc_integrate(bc_eng, 6000.0, 500.0);
+    auto tb_traj = run_tiny_bclibc_integrate(&tb_props, 6000.0, 500.0);
+    ok &= identity::compare_trajectories(bc_traj, tb_traj, "row altitude / integrate / 6000ft@500ft", kTsitourasAbsFloor, kTsitourasRelTol);
+
+    const double base = bc_traj.empty() ? 0.0 : bc_traj.front().density_ratio;
+    double top = 0.0;
+    for (const auto &r : bc_traj)
+    {
+        top = std::fmax(top, r.height_ft);
+        const double L = 6.5e-3, g = 9.80665, R = 287.05287, T0 = G7_BASIC::TEMP_C + 273.15;
+        const double T = T0 - L * r.height_ft * 0.3048;
+        const double ref = base * std::pow(T / T0, g / (L * R) - 1.0);
+        ok &= identity::compare_scalar("row altitude: bclibc density ratio vs ISA closed form", r.density_ratio, ref, 1e-6 * ref);
+    }
+    if (bc_traj.size() < 6 || top < 300.0) { std::printf("FAIL: row altitude shot too flat (%zu rows, top %.1f ft)\n", bc_traj.size(), top); ok = false; }
+    return ok;
+}
+
 int main()
 {
     std::printf("bclibc ↔ tbclibc identity test (calc_step=%.4fs, tol=%.0e)\n\n",
@@ -1607,6 +1646,7 @@ int main()
     all_pass &= test_vacuum_identity();
     all_pass &= test_coriolis_stage_identity();
     all_pass &= test_time_rows_before_range_end_identity();
+    all_pass &= test_row_altitude_identity();
 
     std::printf("\n%s\n", all_pass ? "ALL TESTS PASSED" : "SOME TESTS FAILED");
     return all_pass ? 0 : 1;
