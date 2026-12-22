@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The C ABI v3 release: the version of the interface is `BCLIBCFFI_ABI_VERSION_*` = 3.0.0 from this header on; `BCLIBCFFI_get_version()` starts with
 it from the `v3.0.0` tag on (until then it is the git describe of the build). Nothing here is tagged or released.
 
+### Fixed
+- **The density ratio of a trajectory row is taken at the absolute altitude.** `BCLIBC_TrajectoryData::from_base` asked the atmosphere for the height above the muzzle
+  (`range_vector.y`) instead of `alt0 + y`, as the integrators and the Python spec do; at a launch altitude of 3000 m the rows carried 1.027 where the spec gives 0.7576
+  (the `mach` of a row comes from the integrator's own value and was right; the fix also covers a row built with no mach). The Mach-crossing check at the start of
+  `BCLIBC_TrajectoryDataFilter::init` had the same defect (`data.py` alone). `tiny_bclibc` already used `alt0 + y`. New tests: `bclibc_test_row_altitude`, `row altitude`
+  in the tiny identity test. The `wind_multi_hot_coriolis` (3000 ft) query goldens of `ffi_p4_golden.inc` were re-recorded: only the `density_ratio` column changed.
+
 ### Changed (BREAKING: the C ABI)
 - **ABI v3 is the only C ABI.** The v2 interface is removed, and with it the `BCLIBCFFI_ShotProps` family (`BCLIBCFFI_ShotProps`, `BCLIBCFFI_Atmosphere`,
   `BCLIBCFFI_Coriolis`, `BCLIBCFFI_DragPoint`, `BCLIBCFFI_Interception`, `BCLIBCFFI_TrajectoryRequest`, `BCLIBCFFI_BaseTrajBuf`, `BCLIBCFFI_DenseStep`), every

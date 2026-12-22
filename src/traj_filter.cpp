@@ -131,7 +131,7 @@ namespace bclibc
             double mach;
             double density_ratio;
             this->props.atmo.update_density_factor_and_mach_for_altitude(
-                data.py,
+                this->props.alt0 + data.py,
                 density_ratio,
                 mach);
 

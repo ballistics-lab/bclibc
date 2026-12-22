@@ -528,6 +528,20 @@ target_compile_features(bclibc_test_vacuum PRIVATE cxx_std_17)
 add_test(NAME bclibc_test_vacuum COMMAND bclibc_test_vacuum)
 set_tests_properties(bclibc_test_vacuum PROPERTIES TIMEOUT 300)
 
+# The atmosphere of a trajectory row (density_ratio, mach) is taken at the absolute altitude alt0 + height, as in the Python spec
+# and the integrators; from_base used to pass the height alone. A 3000 m launch altitude and a steep shot, through the C ABI.
+add_executable(bclibc_test_row_altitude
+    test_row_altitude.cpp
+    "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp"
+)
+
+target_link_libraries(bclibc_test_row_altitude PRIVATE bclibc_core)
+target_include_directories(bclibc_test_row_altitude PRIVATE "${BCLIBC_INCLUDE_DIR}" "${CMAKE_BINARY_DIR}/generated")
+target_compile_features(bclibc_test_row_altitude PRIVATE cxx_std_17)
+
+add_test(NAME bclibc_test_row_altitude COMMAND bclibc_test_row_altitude)
+set_tests_properties(bclibc_test_row_altitude PROPERTIES TIMEOUT 120)
+
 # A gravity constant that is not a finite negative number (0, positive, NaN, infinity) is a value error from every entry
 # class, not a loop that never returns. C ABI compiled in with the C++ core. The bad-gravity calls never returned before the
 # check, so the test has a time limit as a safety net.
@@ -621,6 +635,7 @@ if(WIN32)
         bclibc_test_hermite_single_point
         bclibc_test_max_range_iterations
         bclibc_test_vacuum
+        bclibc_test_row_altitude
         bclibc_test_gravity_validation
         bclibc_test_zero_no_bracket_message
         bclibc_test_false_root
