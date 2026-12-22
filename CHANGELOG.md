@@ -49,6 +49,15 @@ it from the `v3.0.0` tag on (until then it is the git describe of the build). No
   The identity test compares both pairs with bclibc, including a start below the altitude limit.
 
 ### Fixed
+- Cash-Karp now limits its step at a wind-segment boundary, as Dormand-Prince and Tsitouras always did (`embedded_rk45_detail::limit_dt_at_wind_boundary`).
+  A step that straddled the boundary carried the wind of the segment it started in across the whole step: a 1000 m shot with a calm first 40 m and 12 m/s after it
+  had 1.1 ft of crosswind error against a fine-step RK4 (Dormand-Prince and Tsitouras: 0.005 ft). The error is first order in the step (the boundary is a step in the
+  ODE, invisible to the embedded error estimate) and shrinks only slowly with the tolerance. The 57bc92f dense-stream goldens of Cash-Karp on the multi-segment wind
+  profile recorded the old behaviour and are skipped (`test_ffi_traj_seq.cpp`); `test_adaptive_endings.cpp` checks the windage against RK4 instead.
+- The time schedule of `TrajectoryDataFilter` ends at the time the range limit is crossed. A wide adaptive step holding the range limit and the time rows after it (time
+  step shorter than the part of the step past the limit) emitted rows beyond the limit (a 9 mm shot to 200 m with `time_step` 0.1: a row at 741 ft for a 656 ft limit;
+  Dormand-Prince and Tsitouras had it on other shots, a 25 m shot with a 0.05 s schedule got 8 rows against RK4's 6). The rows of steps that start past the limit (the limit is not
+  tested before the third step) are dropped. Same as the Python SciPy engine, whose schedule ends at the limit crossing.
 - The ABI unit (`src/ffi/bclibc_ffi.cpp`) compiles without the CMake-generated `bclibc/version.h`: a consumer that compiles it into its own
   module gets the ABI version `MAJOR.MINOR.PATCH` as `BCLIBC_VERSION`. Behaviour with CMake is unchanged.
 - The ABI unit compiles on SysV i386 (Linux i686, Android x86), where a `double` in a struct is 4-aligned and `BCLIBC_TrajectoryData` is 124

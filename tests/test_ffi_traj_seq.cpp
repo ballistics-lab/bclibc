@@ -2107,6 +2107,14 @@ namespace v3t
                 last_prof = g.prof;
                 last_method = g.method;
             }
+            // Cash-Karp (method 3) on the multi-segment wind profile: the 57bc92f goldens were recorded when Cash-Karp let a step
+            // straddle a wind-segment boundary (carrying the wind of the segment it started in across the boundary: a crosswind error
+            // of ~1 ft at 1000 m, the finding "rkck-wind-segments" of tests/convergence/README.md). It now limits its step at the
+            // boundary like Dormand-Prince and Tsitouras, so its dense stream (more, shorter steps there) and last rows differ from
+            // those goldens by design; tests/test_adaptive_endings.cpp holds the replacement check (windage within 0.5 inch of a
+            // fine RK4).
+            if (g.method == 3 && g.prof == 6)
+                continue;
             ShotSpec sp = gold_shot(g.prof, g.look_deg, g.cant_deg);
             pair->spec = sp;
             Err er = junk_err();
@@ -2160,6 +2168,8 @@ namespace v3t
         for (size_t ci = 0; ci < n_combo; ++ci)
         {
             const GoldCombo &gc = kGoldCombos[ci];
+            if (gc.method == 3 && gc.prof == 6)
+                continue; // Cash-Karp on the multi-segment wind profile: see the comment in the dense stream loop above
             Pair p(gold_shot(gc.prof, gc.look_deg, gc.cant_deg), kAllMethods[gc.method]);
             SeqH q;
             const Traj *recs = nullptr;

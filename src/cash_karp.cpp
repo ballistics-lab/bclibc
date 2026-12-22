@@ -60,7 +60,7 @@ namespace bclibc
         // Preserves the original standalone Cash-Karp controller exactly:
         // asymmetric growth (-0.20 exponent, clamped [1, 5]) vs shrink (-0.25
         // exponent, clamped [0.1, 0.9]), no memory of prior rejections within
-        // the same step, and no wind-boundary step limiting.
+        // the same step. (Steps are limited at wind-segment boundaries, as for Dormand-Prince and Tsitouras.)
         struct CashKarpController
         {
             static constexpr double kSafety = 0.9;
@@ -70,12 +70,13 @@ namespace bclibc
                 vr = velocity - wind;
             }
 
+            // Like the other embedded pairs: a step must not straddle a wind-segment boundary (the wind is held constant
+            // across a step's stages, and the boundary is a step in the ODE that the embedded error estimate does not see).
             static inline void limit_step_at_wind_boundary(
-                double /*next_range*/, const BCLIBC_V3dT & /*pos*/, const BCLIBC_V3dT & /*vr*/,
-                const BCLIBC_V3dT & /*wind*/, double & /*dt*/)
+                double next_range, const BCLIBC_V3dT &pos, const BCLIBC_V3dT &vr,
+                const BCLIBC_V3dT &wind, double &dt)
             {
-                // Historical behavior: Cash-Karp never limited its step at wind-zone
-                // boundaries. Left as a no-op to preserve exact prior output.
+                embedded_rk45_detail::limit_dt_at_wind_boundary(next_range, pos.x, vr.x + wind.x, dt);
             }
 
             static inline double accepted_factor(double error_norm, bool /*was_rejected*/)

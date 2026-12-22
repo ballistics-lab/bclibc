@@ -58,6 +58,25 @@ namespace bclibc
             return result;
         }
 
+        /** Shrinks @p dt so a step that starts before the next wind segment boundary lands at (never past) it.
+         *
+         * Wind is sampled once at the start of a step and held across all its stages, so a step that straddles the boundary
+         * would integrate its tail through the wrong wind (a step in the ODE: first-order error, not controlled by the
+         * embedded error estimate, which sees a smooth function on both sides). Below 1e-7 ft the boundary counts as
+         * reached (the wind-change trigger's own epsilon): the landing of a limited step can fall a few ULPs short of the
+         * boundary, and re-limiting to that remainder every step would be a Zeno loop. */
+        inline void limit_dt_at_wind_boundary(double next_range, double pos_x, double ground_vx, double &dt)
+        {
+            if (ground_vx <= 0.0)
+                return;
+            const double remaining = next_range - pos_x;
+            if (remaining <= 1e-7)
+                return;
+            const double time_to_boundary = remaining / ground_vx;
+            if (time_to_boundary < dt)
+                dt = time_to_boundary;
+        }
+
         /** Generic compile-time adaptive embedded Runge--Kutta trajectory core.
          *
          * Accepted/rejected step counts are written to @p accepted_steps /

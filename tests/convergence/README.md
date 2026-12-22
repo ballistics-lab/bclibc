@@ -169,9 +169,13 @@ behaviour, not binding behaviour).
    and `min_velocity_stop` (rkck, dopri: last row 1.67 s vs 1.589 s; tsitouras emits one more range row, 2953 ft, at 1147
    fps, below the 1200 fps limit).
 3. **Cash-Karp (`rkck`) crosswind across wind segments**: `multi_wind` windage 1.54 ft against -0.04 ft at 900 m (and
-   1.1 ft vs -0.29 ft at 800 m); dopri and tsitouras are within 3 mm.
+   1.1 ft vs -0.29 ft at 800 m); dopri and tsitouras are within 3 mm. *Cause: Cash-Karp's `limit_step_at_wind_boundary` was a
+   no-op, so a step straddling a segment boundary used the wind it started in. Fixed (it now limits the step like the other
+   two); the ctypes registry entry `rkck-wind-segments` has to go (strict xfail).*
 4. **Cash-Karp time rows past the range limit**: `pistol_subsonic` with `time_step_s` 0.1 returns a tenth row at 741 ft for a
-   656 ft limit (the spec has nine rows).
+   656 ft limit (the spec has nine rows). *Cause: `TrajectoryDataFilter::handle_step` emitted the time rows up to the end of
+   the step that crosses the limit; any wide adaptive step shows it (dopri and tsitouras on other shots). Fixed: the schedule
+   ends at the limit crossing; the registry entry `rkck-time-rows-past-range` has to go.*
 
 ## Generating and checking
 
