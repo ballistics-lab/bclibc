@@ -223,7 +223,23 @@ namespace bclibc
             }
         }
 
-        emit_time_rows(end.time, false);
+        // The time schedule ends where the trajectory does: a wide (adaptive) step that crosses the range limit holds the row at
+        // the limit and, when the time step is shorter than the part of the step past it, time rows after it. The terminator
+        // stops the shot at this step (px > range limit), so no row may lie past the limit: cut the schedule at the time of the
+        // crossing (the Python SciPy engine does the same: its schedule ends at t_limit). A step that starts past the limit
+        // (the limit is not tested before the third step) holds no time row at all.
+        double time_rows_until = end.time;
+        bool emit_time_rows_now = true;
+        if (this->time_step > 0.0 && end.px > this->range_limit)
+        {
+            BCLIBC_BaseTrajData at_limit;
+            if (start.px > this->range_limit)
+                emit_time_rows_now = false;
+            else if (hermite_step::at_key(start, end, BCLIBC_BaseTrajData_InterpKey::POS_X, this->range_limit, at_limit))
+                time_rows_until = std::fmin(end.time, at_limit.time);
+        }
+        if (emit_time_rows_now)
+            emit_time_rows(time_rows_until, false);
 
         if ((this->filter & BCLIBC_TRAJ_FLAG_APEX) && start.vy > 0.0 && end.vy <= 0.0)
         {
