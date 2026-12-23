@@ -56,6 +56,25 @@ it from the `v3.0.0` tag on (until then it is the git describe of the build). No
   The identity test compares both pairs with bclibc, including a start below the altitude limit.
 
 ### Fixed
+- **BREAKING for Cash-Karp results: Cash-Karp now limits its step at a wind-segment boundary**, as Dormand-Prince and Tsitouras always did
+  (`embedded_rk45_detail::limit_dt_at_wind_boundary`, shared by the three controllers). This withdraws an earlier promise: the entry that introduced
+  the shared embedded RK45 core said that Cash-Karp's "lack of wind-boundary step limiting" was "preserved exactly, byte-for-byte" and that it "does not get this
+  fix". That was a mistake in the model, kept for compatibility; it is not kept any longer. A step that straddled a boundary integrated its tail with the wind of the
+  segment it started in (the wind is sampled once per step; the boundary is a step in the ODE that the embedded error estimate does not see), so Cash-Karp results
+  on any shot with more than one wind segment were wrong at first order in the step and shrank only slowly with the tolerance. Numbers: a 1000 m shot with a calm
+  first 40 m and 12 m/s across after it had 1.1 ft of crosswind error against a fine-step RK4 (Dormand-Prince and Tsitouras: 0.005 ft); the 3-segment wind shot of the
+  golden suite (`wind_multi_hot_coriolis`, 200/600/3000 ft) had a windage of 1.07 ft at 1500 ft where RK4, Dormand-Prince and Tsitouras give 1.30 ft (up to 7.09 ft
+  against 6.27 ft on the 3000 ft time request). Cash-Karp results change only when the shot has two or more wind segments and a step straddles a boundary; shots with
+  no wind or one segment are bit-identical (all other goldens of `ffi_p4_golden.inc` are unchanged). The 22 dense streams and the 114 query groups of Cash-Karp on
+  `wind_multi_hot_coriolis` in `ffi_p4_golden.inc` were re-recorded (see the note there; not skipped): they now agree with Dormand-Prince, Tsitouras and an RK4 with a
+  quarter step to 1e-4 ft in position and 3.4e-4 ft in the windage of the last row. `test_adaptive_endings.cpp` checks the windage against a fine RK4 (0.5 in).
+  `tiny_bclibc` has no Cash-Karp (its adaptive core is Tsitouras, which always limited its step): nothing to change there.
+- **The time schedule of `TrajectoryDataFilter` ends at the time the range limit is crossed** (also in `tiny_bclibc`: `tiny_bclibc__integrate_on_interval`).
+  A wide adaptive step holding the range limit and the time rows after it (time step shorter than the part of the step past the limit) emitted rows beyond the
+  limit (a 9 mm shot to 200 m with `time_step` 0.1: a row at 741 ft for a 656 ft limit; Dormand-Prince and Tsitouras had it on other shots, a 25 m shot with a 0.05 s
+  schedule got 8 rows against RK4's 6; in `tiny_bclibc` a 12 ft limit with a 0.002 s schedule gave 68 rows against bclibc's 3). The rows of steps that start past the
+  limit (the limit is not tested before the third step) are dropped. Same as the Python SciPy engine, whose schedule ends at the limit crossing. Tests:
+  `bclibc_test_adaptive_endings` and `test_time_rows_end_at_range_limit_identity` of the tiny identity test (16 limit/time-step combinations, all failed before).
 - The ABI unit (`src/ffi/bclibc_ffi.cpp`) compiles without the CMake-generated `bclibc/version.h`: a consumer that compiles it into its own
   module gets the ABI version `MAJOR.MINOR.PATCH` as `BCLIBC_VERSION`. Behaviour with CMake is unchanged.
 - The ABI unit compiles on SysV i386 (Linux i686, Android x86), where a `double` in a struct is 4-aligned and `BCLIBC_TrajectoryData` is 124
@@ -837,16 +856,16 @@ same tag before publishing.
   step-control loop; `State<Tableau, Controller>` gives each method's tolerance/step-count
   thread-locals independent storage (previously, before this was templated, they would have been
   shared namespace-scope statics -- fine for Cash-Karp alone, but wrong once a second method
-  shares the core). Cash--Karp's tableau, controller factors, and lack of wind-boundary step
-  limiting are preserved exactly, byte-for-byte behavior compatible with the pre-refactor
-  standalone implementation.
+  shares the core). Cash--Karp's tableau and controller factors are preserved exactly, byte-for-byte compatible with the
+  pre-refactor standalone implementation. (The lack of wind-boundary step limiting was preserved too; withdrawn in 3.0.0,
+  see "Cash-Karp now limits its step at a wind-segment boundary" under 3.0.0 Fixed.)
 - Dormand--Prince additionally clamps its step at a wind-zone boundary
   (`ScipyRKController::limit_step_at_wind_boundary`): wind is sampled once per step and held
   constant across all of that step's stage evaluations, so a large adaptive step that both starts
   before and would end past the next wind segment's boundary would otherwise integrate its tail
   through the wrong wind vector. FSAL cache invalidation (already centralized in the core) only
   fixes the *next* step's stale derivative, not this step's own wind model, so this needed its own
-  fix. Cash-Karp does not get this fix, matching its "preserve historical behavior" mandate above.
+  fix. Cash-Karp did not get this fix at the time, matching its "preserve historical behavior" mandate above; it gets it in 3.0.0 (see 3.0.0 Fixed).
 
 ### Changed
 - Cash-Karp error control now matches `scipy.integrate.solve_ivp`'s Runge-Kutta convention:

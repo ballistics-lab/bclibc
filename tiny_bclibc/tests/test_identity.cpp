@@ -1478,6 +1478,47 @@ static bool test_time_rows_before_range_end_identity()
     return ok;
 }
 
+// The time schedule ends where the trajectory does: a wide adaptive step that crosses the range limit holds the row at the limit and,
+// when the time step is shorter than the part of the step past it, time rows after it (a step that starts past the limit, the limit
+// is not tested before the third step, holds none at all). Neither engine may emit a row beyond the limit; same rows in bclibc and
+// tiny_bclibc (Tsitouras), for limits inside the first steps and later ones.
+static bool test_time_rows_end_at_range_limit_identity()
+{
+    bool ok = true;
+    for (const double limit : {12.0, 30.0, 100.0, 400.0})
+        for (const double time_step : {0.002, 0.005, 0.02, 0.05})
+        {
+            bclibc::BCLIBC_BaseEngine bc_eng;
+            init_bclibc_engine(bc_eng, make_bclibc_shot_props());
+            TINY_BCLIBC_CurvePoint tb_curve[kG7TableSize];
+            TINY_BCLIBC_ShotProps tb_props;
+            if (make_tiny_bclibc_shot_props(&tb_props, tb_curve) != TINY_BCLIBC_OK) return false;
+
+            std::vector<bclibc::BCLIBC_TrajectoryData> bc;
+            bclibc::BCLIBC_TerminationReason reason = bclibc::BCLIBC_TerminationReason::NO_TERMINATE;
+            bc_eng.integrate_filtered(limit, 1.0e6, time_step, bclibc::BCLIBC_TRAJ_FLAG_RANGE, bc, reason, nullptr);
+
+            TINY_BCLIBC_TrajectoryRequest req;
+            req.range_limit_ft = limit; req.range_step_ft = 1.0e6; req.time_step = time_step;
+            req.filter_flags = TINY_BCLIBC_TRAJ_FLAG_RANGE;
+            int32_t written = 0, total = 0, rsn = 0;
+            tiny_bclibc_integrate(&tb_props, &req, nullptr, 0, &written, &total, &rsn);
+            std::vector<TINY_BCLIBC_TrajectoryData> tb(static_cast<size_t>(total));
+            tiny_bclibc_integrate(&tb_props, &req, tb.data(), total, &written, &total, &rsn);
+            tb.resize(static_cast<size_t>(written));
+
+            char name[96];
+            std::snprintf(name, sizeof name, "time rows end at the range limit / limit %g ft / time_step %g", limit, time_step);
+            ok &= identity::compare_trajectories(bc, tb, name, kTsitourasAbsFloor, kTsitourasRelTol);
+            const double dist_tol = identity::by_precision(1e-6, 1e-3);
+            for (size_t i = 0; i < bc.size(); ++i)
+                if (bc[i].distance_ft > limit + dist_tol) { std::printf("FAIL: %s: bclibc row %zu at %.4f ft is past the limit\n", name, i, bc[i].distance_ft); ok = false; }
+            for (size_t i = 0; i < tb.size(); ++i)
+                if (tb[i].distance_ft > limit + dist_tol) { std::printf("FAIL: %s: tiny_bclibc row %zu at %.4f ft is past the limit\n", name, i, (double)tb[i].distance_ft); ok = false; }
+        }
+    return ok;
+}
+
 // A canted weapon: the zero is solved in the exact canted frame (class C37). For every trial elevation E of the vertical
 // plane the azimuth of the canted barrel follows the model (BCLIBC_BaseEngine::set_aim, tiny_bclibc__set_aim), so both
 // engines solve the same shot, and the shot fired with the zero's (E, Az) -- the closed form below, not the engines' own --
@@ -1646,6 +1687,7 @@ int main()
     all_pass &= test_vacuum_identity();
     all_pass &= test_coriolis_stage_identity();
     all_pass &= test_time_rows_before_range_end_identity();
+    all_pass &= test_time_rows_end_at_range_limit_identity();
     all_pass &= test_row_altitude_identity();
 
     std::printf("\n%s\n", all_pass ? "ALL TESTS PASSED" : "SOME TESTS FAILED");

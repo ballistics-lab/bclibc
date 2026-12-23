@@ -1066,7 +1066,25 @@ static inline void tiny_bclibc__set_error(const char *msg)
             }
         }
 
-        tiny_bclibc__emit_time_rows(c, start, end, end->time, 0);
+        /* The time schedule ends where the trajectory does (as bclibc's TrajectoryDataFilter::handle_step): a wide adaptive step
+         * that crosses the range limit holds the row at the limit and, when the time step is shorter than the part of the step
+         * past it, time rows after it. The step that crosses the limit is the last one, so no row may lie past the limit: cut the
+         * schedule at the time of the crossing. A step that starts past the limit (the limit is not tested before the third step)
+         * holds no time row at all. */
+        {
+            real_t time_rows_until = end->time;
+            int32_t emit_now = 1;
+            if (req->time_step > REAL_C(0.0) && end->px > req->range_limit_ft)
+            {
+                TINY_BCLIBC_BaseTrajData at_limit;
+                if (start->px > req->range_limit_ft)
+                    emit_now = 0;
+                else if (tiny_bclibc__hermite_at_x(start, end, req->range_limit_ft, &at_limit) && at_limit.time < time_rows_until)
+                    time_rows_until = at_limit.time;
+            }
+            if (emit_now)
+                tiny_bclibc__emit_time_rows(c, start, end, time_rows_until, 0);
+        }
 
         if ((c->active_flags & TINY_BCLIBC_TRAJ_FLAG_APEX) &&
             start->vy > REAL_C(0.0) && end->vy <= REAL_C(0.0))
