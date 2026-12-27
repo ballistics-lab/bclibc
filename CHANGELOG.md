@@ -11,6 +11,25 @@ The C ABI v3 release: the version of the interface is `BCLIBCFFI_ABI_VERSION_*` 
 it from the `v3.0.0` tag on (until then it is the git describe of the build). Nothing here is tagged or released.
 
 ### Fixed
+- **The adaptive engines end a flight AT the event that stops it (minimum velocity, minimum altitude, maximum drop), not at the end of the accepted step that crossed
+  it.** Cash-Karp, Dormand-Prince and Tsitouras take steps up to `64 x calc_step` (about 0.16 s at the default step); `EssentialTerminators` set the stop reason only
+  after the whole step, and `TrajectoryDataFilter::finalize` appended that step end as the terminal row (rows between the event and the step end could be emitted too:
+  Tsitouras emitted one more range row below the speed limit). The overshoot is set by the last step, not by the trajectory, so it shrinks only with the step: `rtol 1e-6`
+  left the terminal row 0.06 .. 0.12 s past the limit, `1e-12` still 0.001 .. 0.016 s. The adaptive loop now asks its handler (`truncate_step`, new virtual of
+  `BCLIBC_BaseTrajDataHandlerInterface`, implemented by `BCLIBC_EssentialTerminators`) about every accepted step before `handle_step`: when the step end is beyond a velocity /
+  drop / altitude limit that the step start is not, the event is located by bisection on the step's Hermite dense output (the one `hermite_step::at_time` the filter already
+  uses) and the step is passed on cut at the event, so no row lies past it and `finalize` appends the event point. The range limit keeps its priority and its own cut; a shot
+  that starts outside or on a limit keeps its first full step and terminal row (as before); the fixed-step engines (Euler, RK4, Velocity Verlet) are not touched and still end at
+  the step end, as the Python engines. Numbers, `steep_down_45` (minimum altitude -1500 ft) / `min_velocity_stop` (1200 fps), terminal row, default tolerances:
+  Cash-Karp 1.1208 s, -1562.3 ft / 1.6703 s, 1161.6 fps -> 1.0621 s, -1500.000 ft / 1.5885 s, 1200.000 fps; Dormand-Prince 1.1841 s, -1627.6 ft / 1.7003 s, 1148.2 fps -> 1.0621 s,
+  -1500.000 ft / 1.5885 s, 1200.000 fps; Tsitouras 1.1853 s, -1628.9 ft / 1.7067 s, 1145.4 fps (+1 range row) -> 1.0621 s, -1500.000 ft / 1.5885 s, 1200.000 fps. The Python SciPy
+  engine (adaptive RK45 with terminal events) ends at 1.06215 s, -1500.00 ft, 1505.1 fps and 1.58849 s, 1200.00 fps. The searches (`zero_angle`, `find_max_range`,
+  `find_apex`, the lofted zero) widen or switch off the limits they could hit before their target and are unchanged: over the 1278 cases of the convergence fixture only
+  the 6 adaptive `integrate` cases of those two shots differ, the search results by <= 1e-11 (rounding of the last bisected step). `tiny_bclibc` had the same ending
+  (`tiny_bclibc__run_tsitouras`) and gets the same cut (`tiny_bclibc__stop_ctrl_truncate`): its terminal state `out_final_raw` of `tiny_bclibc_integrate_stream` is the event
+  point now. New tests: `bclibc_test_adaptive_stop_events` (last row on the limit within 0.1 ft / 0.1 fps and no row beyond it, 3 methods x 2 tolerances x with and without time
+  rows x 3 limits; the fixed-step last rows asserted unchanged) and `stop event` in the tiny identity test (bclibc and tiny rows equal, double and single precision). No
+  existing golden or test expectation changed.
 - **The density ratio of a trajectory row is taken at the absolute altitude.** `BCLIBC_TrajectoryData::from_base` asked the atmosphere for the height above the muzzle
   (`range_vector.y`) instead of `alt0 + y`, as the integrators and the Python spec do; at a launch altitude of 3000 m the rows carried 1.027 where the spec gives 0.7576
   (the `mach` of a row comes from the integrator's own value and was right; the fix also covers a row built with no mach). The Mach-crossing check at the start of

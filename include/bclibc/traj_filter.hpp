@@ -229,6 +229,10 @@ namespace bclibc
 
         BCLIBC_TerminationReason &termination_reason_ref;
 
+        // The limit (minimum velocity, maximum drop, minimum altitude: in this order) that `data` is beyond, or NO_TERMINATE.
+        // `velocity` is |v| of `data`. The range limit is not here: it has its own step-count gate.
+        BCLIBC_TerminationReason limit_reached(const BCLIBC_BaseTrajData &data, double velocity) const;
+
     public:
         BCLIBC_EssentialTerminators(
             const BCLIBC_ShotProps &shot,
@@ -239,6 +243,18 @@ namespace bclibc
             BCLIBC_TerminationReason &termination_reason_ref);
 
         BCLIBC_Result<std::monostate> handle(const BCLIBC_BaseTrajData &data) override;
+
+        /**
+         * The adaptive loop's pre-check: when the end of an accepted step is beyond a velocity / drop / altitude limit
+         * that its start is not, `truncated` is the state at the event (the first instant of the step's dense output,
+         * bisected, at which the limit holds) and true is returned; handle() then stops the flight there. False (no
+         * change) when: a reason is already set, the step is the initial sample's, the range limit ends the flight at this
+         * step (it has priority and is cut by the trajectory filter), no limit holds at the end, the start is already
+         * beyond or on a limit (a shot that starts outside a limit keeps its first full step), or the state is not finite.
+         */
+        bool truncate_step(const BCLIBC_BaseTrajData &start,
+                           const BCLIBC_BaseTrajData &end,
+                           BCLIBC_BaseTrajData &truncated) override;
     };
 
     // ============================================================================

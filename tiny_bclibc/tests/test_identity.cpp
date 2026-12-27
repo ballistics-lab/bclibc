@@ -1519,6 +1519,82 @@ static bool test_time_rows_end_at_range_limit_identity()
     return ok;
 }
 
+// A flight that stops on a minimum velocity, a minimum altitude or a maximum drop ends AT the event in the adaptive engine, not
+// at the end of the wide step that crossed it (the last row lay up to 0.16 s, tens of feet, past the limit; time rows between the
+// event and the step end were emitted). bclibc and tiny_bclibc (Tsitouras) give the same rows, the last of which lies on the limit
+// and none beyond it, with and without time rows.
+static bool test_stop_events_identity()
+{
+    struct Limit { const char *name; char kind; double limit, elevation_rad; };
+    // limit: velocity (fps) or height (ft); the drop limit carries the sight height (0 here)
+    const Limit limits[] = {
+        {"min velocity 1500 fps", 'v', 1500.0, 0.0},
+        {"min velocity 2200 fps", 'v', 2200.0, 0.0},
+        {"min altitude -600 ft (steep down)", 'h', -600.0, -0.6},
+        {"max drop 40 ft", 'h', -40.0, 0.0},
+    };
+    // the last row is on the limit to this much: the bisection residue plus the interpolation of the row (single precision
+    // resolves a distance of 3000 ft to 2.4e-4 ft and a velocity of 2750 fps to 2.4e-4 fps; the Hermite polynomial of a 0.16 s step
+    // reproduces the speed to well below 0.01 fps)
+    const double band = identity::by_precision(1e-2, 5e-2);
+    bool ok = true;
+    for (const Limit &L : limits)
+        for (const double time_step : {0.0, 0.1})
+        {
+            bclibc::BCLIBC_BaseEngine bc_eng;
+            init_bclibc_engine(bc_eng, make_bclibc_shot_props(L.elevation_rad));
+            TINY_BCLIBC_CurvePoint tb_curve[kG7TableSize];
+            TINY_BCLIBC_ShotProps tb_props;
+            if (make_tiny_bclibc_shot_props(&tb_props, tb_curve, L.elevation_rad) != TINY_BCLIBC_OK) return false;
+            if (L.kind == 'v') { bc_eng.config.cMinimumVelocity = L.limit; tb_props.cfg.cMinimumVelocity = L.limit; }
+            else if (L.limit < -100.0) { bc_eng.config.cMinimumAltitude = L.limit; tb_props.cfg.cMinimumAltitude = L.limit; }
+            else { bc_eng.config.cMaximumDrop = L.limit; tb_props.cfg.cMaximumDrop = L.limit; }
+
+            std::vector<bclibc::BCLIBC_TrajectoryData> bc;
+            bclibc::BCLIBC_TerminationReason reason = bclibc::BCLIBC_TerminationReason::NO_TERMINATE;
+            bc_eng.integrate_filtered(20000.0, 500.0, time_step, bclibc::BCLIBC_TRAJ_FLAG_RANGE, bc, reason, nullptr);
+
+            TINY_BCLIBC_TrajectoryRequest req;
+            req.range_limit_ft = 20000.0; req.range_step_ft = 500.0; req.time_step = time_step;
+            req.filter_flags = TINY_BCLIBC_TRAJ_FLAG_RANGE;
+            int32_t written = 0, total = 0, rsn = 0;
+            tiny_bclibc_integrate(&tb_props, &req, nullptr, 0, &written, &total, &rsn);
+            std::vector<TINY_BCLIBC_TrajectoryData> tb(static_cast<size_t>(total));
+            tiny_bclibc_integrate(&tb_props, &req, tb.data(), total, &written, &total, &rsn);
+            tb.resize(static_cast<size_t>(written));
+
+            // tiny_bclibc adds no terminal row (bclibc's finalize does): it hands the exact terminal state out through
+            // tiny_bclibc_integrate_stream's out_final_raw. So the rows are compared without bclibc's terminal row, and that
+            // row with the final state.
+            TINY_BCLIBC_BaseTrajData fin;
+            std::memset(&fin, 0, sizeof fin);
+            int32_t stream_total = 0, stream_reason = 0;
+            tiny_bclibc_integrate_stream(&tb_props, &req, [](const TINY_BCLIBC_TrajectoryData *, void *) -> int32_t { return 0; }, nullptr,
+                                         &stream_total, &stream_reason, &fin);
+
+            char name[96];
+            std::snprintf(name, sizeof name, "stop event / %s / time_step %g", L.name, time_step);
+            if (bc.size() < 3 || tb.size() < 2) { std::printf("FAIL: %s: too few rows (%zu, %zu)\n", name, bc.size(), tb.size()); ok = false; continue; }
+            const bclibc::BCLIBC_TrajectoryData bc_terminal = bc.back();
+            bc.pop_back();
+            ok &= identity::compare_trajectories(bc, tb, name, kTsitourasAbsFloor, kTsitourasRelTol);
+            const double fin_v = std::sqrt(static_cast<double>(fin.vx) * fin.vx + static_cast<double>(fin.vy) * fin.vy + static_cast<double>(fin.vz) * fin.vz);
+            ok &= identity::compare_scalar("terminal time", static_cast<double>(fin.time), bc_terminal.time, 1e-4 * bc_terminal.time + identity::by_precision(1e-9, 1e-5));
+            ok &= identity::compare_scalar("terminal speed", fin_v, bc_terminal.velocity_fps, identity::by_precision(1e-3, 0.3));
+            // the real limit of the height kinds: the drop limit is -|d| + min(0, -cos(cant) * sight) = -|d| here (sight 0)
+            const double bc_last = L.kind == 'v' ? bc_terminal.velocity_fps : bc_terminal.height_ft;
+            const double tb_last = L.kind == 'v' ? fin_v : static_cast<double>(fin.py);
+            if (std::fabs(bc_last - L.limit) > band) { std::printf("FAIL: %s: bclibc terminal %.6f is not on the limit %.1f\n", name, bc_last, L.limit); ok = false; }
+            if (std::fabs(tb_last - L.limit) > band) { std::printf("FAIL: %s: tiny_bclibc terminal %.6f is not on the limit %.1f\n", name, tb_last, L.limit); ok = false; }
+            if (stream_reason != rsn) { std::printf("FAIL: %s: termination reason differs (%d vs %d)\n", name, (int)stream_reason, (int)rsn); ok = false; }
+            for (const auto &r : bc)
+                if ((L.kind == 'v' ? r.velocity_fps : r.height_ft) < L.limit - band) { std::printf("FAIL: %s: bclibc row at t=%.5f is beyond the limit\n", name, r.time); ok = false; }
+            for (const auto &r : tb)
+                if ((L.kind == 'v' ? static_cast<double>(r.velocity_fps) : static_cast<double>(r.height_ft)) < L.limit - band) { std::printf("FAIL: %s: tiny_bclibc row at t=%.5f is beyond the limit\n", name, (double)r.time); ok = false; }
+        }
+    return ok;
+}
+
 // A canted weapon: the zero is solved in the exact canted frame (class C37). For every trial elevation E of the vertical
 // plane the azimuth of the canted barrel follows the model (BCLIBC_BaseEngine::set_aim, tiny_bclibc__set_aim), so both
 // engines solve the same shot, and the shot fired with the zero's (E, Az) -- the closed form below, not the engines' own --
@@ -1669,6 +1745,7 @@ int main()
     all_pass &= test_g7_basic_tsitouras_parity();
     all_pass &= test_g7_basic_zero_angle();
     all_pass &= test_g7_basic_zero_point();
+    all_pass &= test_stop_events_identity();
     all_pass &= test_exact_cant_zero();
     all_pass &= test_g7_basic_find_apex();
     all_pass &= test_g7_find_apex_first_step();

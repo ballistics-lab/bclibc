@@ -401,6 +401,18 @@ target_compile_features(bclibc_test_adaptive_endings PRIVATE cxx_std_17)
 add_test(NAME bclibc_test_adaptive_endings COMMAND bclibc_test_adaptive_endings)
 set_tests_properties(bclibc_test_adaptive_endings PROPERTIES TIMEOUT 600)
 
+# The adaptive methods stop AT a minimum-velocity / minimum-altitude / maximum-drop event (located inside the accepted step on
+# its dense output), not at the end of the wide step that crossed it; the fixed-step methods are unchanged.
+add_executable(bclibc_test_adaptive_stop_events
+    test_adaptive_stop_events.cpp
+    "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp"
+)
+target_link_libraries(bclibc_test_adaptive_stop_events PRIVATE bclibc_core)
+target_include_directories(bclibc_test_adaptive_stop_events PRIVATE "${BCLIBC_INCLUDE_DIR}" "${CMAKE_BINARY_DIR}/generated")
+target_compile_features(bclibc_test_adaptive_stop_events PRIVATE cxx_std_17)
+add_test(NAME bclibc_test_adaptive_stop_events COMMAND bclibc_test_adaptive_stop_events)
+set_tests_properties(bclibc_test_adaptive_stop_events PROPERTIES TIMEOUT 600)
+
 # The range limit is not tested before the third integration step, as the Python engines (`or step_count < 3`): start +
 # 3 steps are recorded for a limit inside the first steps. The other limits are not gated.
 add_executable(bclibc_test_min_steps_gate
@@ -638,6 +650,7 @@ if(WIN32)
         bclibc_test_start_outside_limit
         bclibc_test_time_rows_before_range_end
         bclibc_test_adaptive_endings
+        bclibc_test_adaptive_stop_events
         bclibc_test_min_steps_gate
         bclibc_test_zero_ridder_angle
         bclibc_test_lofted_bound
