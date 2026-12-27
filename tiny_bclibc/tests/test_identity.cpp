@@ -565,10 +565,10 @@ static bool find_apex_identity(double barrel_el_rad)
     // to hold. Observed worst case ~1.4e-11 relative on this fixture; 1e-7 leaves
     // ample margin across platforms/compilers while still catching a real
     // regression many orders of magnitude larger than expected FP noise.
-    // The apex is located on the Hermite interpolant of the step in both (the convention of the filter rows), where the
-    // Mach number of the point is the interpolated speed of sound (linear in time) in bclibc and recomputed from the
-    // altitude in tiny_bclibc: they differ by the curvature of the speed of sound over the (wide, adaptive) step, 3e-7
-    // here, the size the rows of the trajectory comparison above are allowed (1e-6). Everything else is compared as before.
+    // The apex is located on the Hermite interpolant of the step in both (the convention of the filter rows). The Mach number of
+    // the point is the ground speed over the interpolated speed of sound (linear in time) in both since the raw `mach` of
+    // tiny_bclibc is the speed of sound as bclibc's (it used to be recomputed from the altitude, 3e-7 apart here); the bound
+    // stays at the 1e-6 the rows of the trajectory comparison above are allowed.
     const bool mach_ok = identity::compare_scalar("apex mach (interpolated vs recomputed)", bc_apex.mach, tb_apex.mach, 1e-6);
     bc_apex.mach = tb_apex.mach;
     return identity::compare_point(bc_apex, tb_apex, 0, identity::kAbsTol, true, 1e-7) && mach_ok;

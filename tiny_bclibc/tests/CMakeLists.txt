@@ -176,6 +176,17 @@ endif()
 add_test(NAME cant_max_range_bracket COMMAND test_cant_max_range_bracket)
 set_tests_properties(cant_max_range_bracket PROPERTIES TIMEOUT 600)
 
+# ── test_raw_mach ─────────────────────────────────────────────────────────
+# The raw trajectory point's `mach` is the local speed of sound (fps), as bclibc's and the convergence fixture's `raw.mach`: with a
+# wind it was the wind-relative Mach number interpolated through a backed-out "speed of sound" (1.1 % off at 2625 ft in a wind).
+# Compared with bclibc and with the atmosphere, with head/tail/cross wind and at altitude; also the Mach-crossing row.
+add_executable(test_raw_mach test_raw_mach.cpp)
+target_include_directories(test_raw_mach PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_raw_mach PRIVATE bclibc_identity_lib ${TINY_BCLIBC_HEADERS_TARGET})
+target_compile_features(test_raw_mach PRIVATE cxx_std_17)
+add_test(NAME raw_mach COMMAND test_raw_mach)
+set_tests_properties(raw_mach PROPERTIES TIMEOUT 300)
+
 # ── Single precision ───────────────────────────────────────────────────────
 # The targets above that take the tiny_bclibc headers by include directory (the ones that patch a copy of them, or read
 # them directly) do not link tiny_bclibc_headers, which is what carries TINY_BCLIBC_SINGLE_PRECISION: without this they

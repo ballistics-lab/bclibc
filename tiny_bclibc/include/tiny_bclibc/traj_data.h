@@ -147,6 +147,10 @@ extern "C"
         real_t density_ratio, mach_fps;
         TINY_BCLIBC_Atmosphere_update_density_mach(&props->atmo,
                                                    props->alt0 + base->py, &density_ratio, &mach_fps);
+        /* as BCLIBC_TrajectoryData::from_base: the point's own speed of sound (base->mach, interpolated with the point) when it
+         * has one, the atmosphere's at its altitude otherwise */
+        if (base->mach != REAL_C(0.0))
+            mach_fps = base->mach;
 
         real_t traj_angle = TINY_BCLIBC_ATAN2(vel_v.y, vel_v.x);
         real_t la_cos = TINY_BCLIBC_COS(props->look_angle);

@@ -213,35 +213,12 @@ static inline void tiny_bclibc__set_error(const char *msg)
         out->vx = tiny_bclibc_hermite_derivative(t, a->time, b->time, a->px, b->px, a->vx, b->vx);
         out->vy = tiny_bclibc_hermite_derivative(t, a->time, b->time, a->py, b->py, a->vy, b->vy);
         out->vz = tiny_bclibc_hermite_derivative(t, a->time, b->time, a->pz, b->pz, a->vz, b->vz);
-        /* `.mach` is a *derived* field (speed / local speed of sound), not part of
-         * the ODE's state -- unlike px/py/pz/vx/vy/vz, which the cubic Hermite
-         * polynomial above reconstructs exactly (using both endpoints' known
-         * derivatives), there's no direct Hermite basis for it. A plain linear
-         * interpolation of the ratio itself (`a->mach + u*(b->mach-a->mach)`, the
-         * previous approach here) ignores that the ratio's *curvature* over the
-         * interval comes almost entirely from velocity's curvature -- and
-         * velocity is exactly reconstructable (out->vx/vy/vz above). So: back out
-         * each endpoint's speed of sound (fps) from its already-known ratio and
-         * speed, linearly interpolate *that* (it varies smoothly and near-linearly
-         * with altitude, unlike the ratio near a drag curve's transonic bump), and
-         * divide the accurately-reconstructed velocity magnitude by it. Matches
-         * bclibc's C++ traj_filter.cpp exactly (interpolates raw speed of sound,
-         * derives velocity from the position Hermite polynomial's derivative).
-         * Previously this repo's linear-ratio-interpolation cost real accuracy at
-         * the MACH crossing specifically (the one place this interval-interior
-         * value matters most, and where the ratio's curvature is largest, right
-         * at the drag curve's transonic bump) -- confirmed empirically against
-         * the C++ engine: up to ~0.6 yd out of ~963 yd on a real shot, not a
-         * rounding-noise level difference. See CHANGELOG. */
-        {
-            real_t speed_a = TINY_BCLIBC_SQRT(a->vx * a->vx + a->vy * a->vy + a->vz * a->vz);
-            real_t speed_b = TINY_BCLIBC_SQRT(b->vx * b->vx + b->vy * b->vy + b->vz * b->vz);
-            real_t sound_a = (a->mach != REAL_C(0.0)) ? speed_a / a->mach : REAL_C(0.0);
-            real_t sound_b = (b->mach != REAL_C(0.0)) ? speed_b / b->mach : REAL_C(0.0);
-            real_t sound_t = sound_a + u * (sound_b - sound_a);
-            real_t speed_t = TINY_BCLIBC_SQRT(out->vx * out->vx + out->vy * out->vy + out->vz * out->vz);
-            out->mach = (sound_t != REAL_C(0.0)) ? speed_t / sound_t : REAL_C(0.0);
-        }
+        /* `.mach` of a raw point is the local SPEED OF SOUND in fps (not a Mach number: the name is bclibc's), as in
+         * BCLIBC_BaseTrajData and the convergence fixture's `raw.mach`. It is a function of the altitude only, smooth over a
+         * step, so it is interpolated linearly in time exactly as bclibc's hermite_step::at_time does. (It used to hold the
+         * wind-relative Mach number and be interpolated through a "speed of sound" backed out as ground speed / that ratio:
+         * with a wind the two are not the same quantity, and a raw point of integrate_at came out up to 1.1 % wrong.) */
+        out->mach = a->mach + u * (b->mach - a->mach);
         return 1;
     }
 
@@ -393,10 +370,12 @@ static inline void tiny_bclibc__set_error(const char *msg)
         }
     }
 
+    /* The Mach-crossing function of bclibc's traj_filter.cpp: the ground speed less the speed of sound (pt->mach), zero at
+     * the crossing. The ground speed, not the speed relative to the air: a wind does not move the Mach row. */
     static inline real_t tiny_bclibc__value_mach(const TINY_BCLIBC_BaseTrajData *pt, const void *aux)
     {
         (void)aux;
-        return pt->mach;
+        return TINY_BCLIBC_SQRT(pt->vx * pt->vx + pt->vy * pt->vy + pt->vz * pt->vz) - pt->mach;
     }
 
     /* Value-by-key: generic key extractor for integrate_at */
@@ -563,7 +542,6 @@ static inline void tiny_bclibc__set_error(const char *msg)
             real_t density_ratio, mach_fps;
             TINY_BCLIBC_Atmosphere_update_density_mach(&props->atmo,
                                                        props->alt0 + pos.y, &density_ratio, &mach_fps);
-            real_t inv_mach = (mach_fps != REAL_C(0.0)) ? (REAL_C(1.0) / mach_fps) : REAL_C(1.0);
             step_start.time = time;
             step_start.px = pos.x;
             step_start.py = pos.y;
@@ -571,7 +549,7 @@ static inline void tiny_bclibc__set_error(const char *msg)
             step_start.vx = vel.x;
             step_start.vy = vel.y;
             step_start.vz = vel.z;
-            step_start.mach = TINY_BCLIBC_V3dT_mag(vr) * inv_mach;
+            step_start.mach = mach_fps; /* speed of sound, as bclibc */
             if (on_first && on_first(&step_start, ctx) != 0)
             {
                 *out_reason = TINY_BCLIBC_TERM_HANDLER_STOP;
@@ -840,7 +818,6 @@ static inline void tiny_bclibc__set_error(const char *msg)
                 real_t density_ratio, mach_fps;
                 TINY_BCLIBC_Atmosphere_update_density_mach(&props->atmo,
                                                            props->alt0 + pos.y, &density_ratio, &mach_fps);
-                real_t inv_mach = (mach_fps != REAL_C(0.0)) ? (REAL_C(1.0) / mach_fps) : REAL_C(1.0);
                 step_end.time = time;
                 step_end.px = pos.x;
                 step_end.py = pos.y;
@@ -848,7 +825,7 @@ static inline void tiny_bclibc__set_error(const char *msg)
                 step_end.vx = vel.x;
                 step_end.vy = vel.y;
                 step_end.vz = vel.z;
-                step_end.mach = TINY_BCLIBC_V3dT_mag(vr) * inv_mach;
+                step_end.mach = mach_fps; /* speed of sound, as bclibc */
             }
 
             /* A non-finite state (NaN or Inf: an invalid input, a NaN atmosphere or gravity) makes every limit of
@@ -1160,10 +1137,10 @@ static inline void tiny_bclibc__set_error(const char *msg)
         }
 
         if ((c->active_flags & TINY_BCLIBC_TRAJ_FLAG_MACH) &&
-            start->mach > REAL_C(1.0) && end->mach < REAL_C(1.0))
+            tiny_bclibc__value_mach(start, NULL) > REAL_C(0.0) && tiny_bclibc__value_mach(end, NULL) < REAL_C(0.0))
         {
             TINY_BCLIBC_BaseTrajData r;
-            if (tiny_bclibc__hermite_at_value(start, end, tiny_bclibc__value_mach, NULL, REAL_C(1.0), &r))
+            if (tiny_bclibc__hermite_at_value(start, end, tiny_bclibc__value_mach, NULL, REAL_C(0.0), &r))
                 tiny_bclibc__integrate_emit(c, &r, TINY_BCLIBC_TRAJ_FLAG_MACH);
             c->active_flags &= ~TINY_BCLIBC_TRAJ_FLAG_MACH;
         }

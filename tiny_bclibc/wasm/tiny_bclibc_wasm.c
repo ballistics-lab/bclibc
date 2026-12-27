@@ -37,12 +37,14 @@
  * Output layout (doubles):
  *   [0] status (TINY_BCLIBC_Status, 0 = OK)
  *   tbw_integrate:        [1] termination reason, [2] total rows, [3] n rows stored,
- *                         [4..11] final raw state (time, px, py, pz, vx, vy, vz, mach),
+ *                         [4..11] final raw state (time, px, py, pz, vx, vy, vz, mach = speed of sound, fps),
  *                         [12..] n x TBW_ROW rows
  *   tbw_find_zero_point:  [1] angle_rad, [2..17] one TBW_ROW row
  *   tbw_find_zero_angle:  [1] angle_rad
+ *   tbw_find_zero_point_ridder / tbw_find_zero_angle_ridder: the Ridder-only pair (no Newton step, a target beyond the
+ *                         maximum range is TINY_BCLIBC_ERR_OUT_OF_RANGE), laid out as tbw_find_zero_point / tbw_find_zero_angle
  *   tbw_find_apex:        [1..16] one TBW_ROW row
- *   tbw_integrate_at:     [1..8] raw state (time, px, py, pz, vx, vy, vz, mach), [9..24] one TBW_ROW row
+ *   tbw_integrate_at:     [1..8] raw state (time, px, py, pz, vx, vy, vz, mach = speed of sound, fps), [9..24] one TBW_ROW row
  *   tbw_find_max_range:   [1] range_ft, [2] angle_rad
  *
  * tbw_bench_{lat,thr,peak}_{dp,sp}(n) -> double: FPU micro-benchmark loops (no buffers involved).
@@ -330,8 +332,9 @@ int32_t TBW_EXPORT(tbw_integrate)(double range_limit_ft, double range_step_ft, d
     return rc;
 }
 
-/* tiny_bclibc_find_zero_point over the shot in the input buffer. */
-int32_t TBW_EXPORT(tbw_find_zero_point)(double distance_ft)
+/* tiny_bclibc_find_zero_point (ridder == 0, Newton first) or tiny_bclibc_find_zero_point_ridder (ridder != 0, Ridder only)
+ * over the shot in the input buffer. */
+static int32_t tbw__zero_point(double distance_ft, int ridder)
 {
     tbw__out_len = 0;
     if (!tbw__reserve(&tbw__out, TBW_OUT_ZERO_HEADER + TBW_ROW, 0))
@@ -343,7 +346,8 @@ int32_t TBW_EXPORT(tbw_find_zero_point)(double distance_ft)
 
     TINY_BCLIBC_ZeroPointResult res;
     memset(&res, 0, sizeof(res));
-    rc = tiny_bclibc_find_zero_point(&c.props, (real_t)distance_ft, &res);
+    rc = ridder ? tiny_bclibc_find_zero_point_ridder(&c.props, (real_t)distance_ft, &res)
+                : tiny_bclibc_find_zero_point(&c.props, (real_t)distance_ft, &res);
     double *o = tbw__out.data;
     o[0] = (double)rc;
     o[1] = res.angle_rad;
@@ -351,6 +355,12 @@ int32_t TBW_EXPORT(tbw_find_zero_point)(double distance_ft)
     tbw__out_len = TBW_OUT_ZERO_HEADER + TBW_ROW;
     return rc;
 }
+
+/* tiny_bclibc_find_zero_point over the shot in the input buffer. */
+int32_t TBW_EXPORT(tbw_find_zero_point)(double distance_ft) { return tbw__zero_point(distance_ft, 0); }
+
+/* tiny_bclibc_find_zero_point_ridder over the shot in the input buffer. */
+int32_t TBW_EXPORT(tbw_find_zero_point_ridder)(double distance_ft) { return tbw__zero_point(distance_ft, 1); }
 
 /* Shared prologue of the single-result exports below: reserve `n` doubles of output and load the
  * shot from the input buffer into `c`. */
@@ -365,20 +375,28 @@ static int32_t tbw__begin(tbw__call *c, int32_t n)
     return TINY_BCLIBC_OK;
 }
 
-/* tiny_bclibc_find_zero_angle over the shot in the input buffer. */
-int32_t TBW_EXPORT(tbw_find_zero_angle)(double distance_ft)
+/* tiny_bclibc_find_zero_angle (ridder == 0, Newton first) or tiny_bclibc_find_zero_angle_ridder (ridder != 0, Ridder only)
+ * over the shot in the input buffer. */
+static int32_t tbw__zero_angle(double distance_ft, int ridder)
 {
     tbw__call c;
     int32_t rc = tbw__begin(&c, 2);
     if (rc != TINY_BCLIBC_OK)
         return rc;
     real_t angle = 0;
-    rc = tiny_bclibc_find_zero_angle(&c.props, (real_t)distance_ft, &angle);
+    rc = ridder ? tiny_bclibc_find_zero_angle_ridder(&c.props, (real_t)distance_ft, &angle)
+                : tiny_bclibc_find_zero_angle(&c.props, (real_t)distance_ft, &angle);
     tbw__out.data[0] = (double)rc;
     tbw__out.data[1] = angle;
     tbw__out_len = 2;
     return rc;
 }
+
+/* tiny_bclibc_find_zero_angle over the shot in the input buffer. */
+int32_t TBW_EXPORT(tbw_find_zero_angle)(double distance_ft) { return tbw__zero_angle(distance_ft, 0); }
+
+/* tiny_bclibc_find_zero_angle_ridder over the shot in the input buffer. */
+int32_t TBW_EXPORT(tbw_find_zero_angle_ridder)(double distance_ft) { return tbw__zero_angle(distance_ft, 1); }
 
 /* tiny_bclibc_find_apex over the shot in the input buffer. */
 int32_t TBW_EXPORT(tbw_find_apex)(void)

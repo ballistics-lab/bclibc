@@ -35,6 +35,20 @@ it from the `v3.0.0` tag on (until then it is the git describe of the build). No
   (the `mach` of a row comes from the integrator's own value and was right; the fix also covers a row built with no mach). The Mach-crossing check at the start of
   `BCLIBC_TrajectoryDataFilter::init` had the same defect (`data.py` alone). `tiny_bclibc` already used `alt0 + y`. New tests: `bclibc_test_row_altitude`, `row altitude`
   in the tiny identity test. The `wind_multi_hot_coriolis` (3000 ft) query goldens of `ffi_p4_golden.inc` were re-recorded: only the `density_ratio` column changed.
+- **`tiny_bclibc`: the raw `mach` of a trajectory point is the speed of sound (fps), as in bclibc and the convergence fixture, and it is interpolated as such.**
+  `BCLIBC_BaseTrajData::mach` (documented "Mach number", but every integrator stores the speed of sound in ft/s, and the fixture's `raw.mach` is the "speed of
+  sound ... raw ft/s") was, in `tiny_bclibc`, the wind-relative Mach number (air-relative speed / speed of sound), and `tiny_bclibc__hermite_at_time` interpolated it
+  by backing a "speed of sound" out of each end as ground speed / that ratio: with a wind that is not the speed of sound, so the raw point of `integrate_at` (and
+  `tbw_integrate_at`, `tbw_integrate`'s final state) was a Mach-like number, 1.81044 where bclibc and the fixture have 1116.4499 fps, and the interpolation of it was
+  off by up to 1.1 % (`rifle223_g1_short` at 984.25 ft: 1.81044 against the row's 1.81689 = 0.36 %; `multi_wind` at 2625 ft: 1.13798 against 1.15044 = 1.1 %; the row
+  built from the same state was right). The raw point now stores the speed of sound at its altitude and interpolates it linearly in time, as `hermite_step::at_time`;
+  the row of `TINY_BCLIBC_TrajectoryData_from_props` takes the point's own speed of sound (as `BCLIBC_TrajectoryData::from_base` does with `mach_arg`) instead of
+  recomputing it. The same field drove the Mach-crossing row, found on the wind-relative speed: with a 60 fps tail wind the row lay 225.8 ft (0.20 s) too early
+  (x 2909.2 ft, the row's own mach 1.054) and with a head wind 133.7 ft too late (2882.9 ft against 2749.2 ft, mach 0.946) against bclibc, which crosses where the
+  ground speed equals the speed of sound (3135.0 ft / 2749.2 ft, mach 1.000000); without a wind nothing changes. `tiny_bclibc` now does the same. The raw `mach` of
+  `integrate_at` equals bclibc's to 7e-15 relative (double) in head, tail and cross wind at 5000 ft; `integrate_at(KEY_MACH)` is on the speed of sound too. A consumer that
+  read `raw.mach` as a Mach number (tiny-bclibc-wasm-py compared it with the fixture's row `mach`) takes the row's `mach` for that, or divides the raw speed by `raw.mach`.
+  New test `raw_mach` (`tiny_bclibc/tests/test_raw_mach.cpp`, double and single precision); no existing test or golden changed.
 
 ### Changed (BREAKING: the C ABI)
 - **ABI v3 is the only C ABI.** The v2 interface is removed, and with it the `BCLIBCFFI_ShotProps` family (`BCLIBCFFI_ShotProps`, `BCLIBCFFI_Atmosphere`,
@@ -73,6 +87,11 @@ it from the `v3.0.0` tag on (until then it is the git describe of the build). No
   maximum-range search first and return `TINY_BCLIBC_ERR_OUT_OF_RANGE` for a target beyond the maximum range or a start below
   `cMinimumAltitude`. `tiny_bclibc_find_zero_angle` / `tiny_bclibc_find_zero_point` are unchanged (Newton first, as `zero_angle_with_fallback`).
   The identity test compares both pairs with bclibc, including a start below the altitude limit.
+- `tiny_bclibc` WebAssembly: `tbw_find_zero_angle_ridder` and `tbw_find_zero_point_ridder` export the Ridder-only zero search (`tiny_bclibc_find_zero_angle_ridder` /
+  `_point_ridder`), laid out as `tbw_find_zero_angle` / `tbw_find_zero_point` (the module still imports nothing; `tiny_bclibc_dp.wasm` 66091 -> 65673 bytes,
+  `_sp.wasm` 53172 -> 52878 bytes together with the `mach` change above). There is no lofted mode in `tiny_bclibc`, so the lofted fixture cases are not served by it.
+  `tiny_bclibc/tests/wasm/test_wasm_exports.mjs` (Node; needs the built modules) checks the exports, ridder against Newton, the out-of-range and fast-path statuses and the
+  raw `mach` of `tbw_integrate_at` in a wind.
 
 ### Fixed
 - **BREAKING for Cash-Karp results: Cash-Karp now limits its step at a wind-segment boundary**, as Dormand-Prince and Tsitouras always did
