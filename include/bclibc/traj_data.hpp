@@ -291,6 +291,21 @@ namespace bclibc
          */
         virtual BCLIBC_Result<std::monostate> handle_step(const BCLIBC_BaseTrajData &start,
                                                           const BCLIBC_BaseTrajData &end);
+
+        /**
+         * @brief Asks whether the accepted step [start, end] holds the event that stops the flight, and where.
+         *
+         * Called by the adaptive (embedded RK45) loop for every accepted step BEFORE handle_step(). An adaptive step is
+         * wide (up to 64 x calc_step), so a flight that stops on a limit (minimum velocity, minimum altitude, maximum
+         * drop) must not end at the end of the step that crossed it. A handler that knows such an event returns true and
+         * sets `truncated` to the state of the step AT the event (on the step's dense output, hermite_step::at_time); the
+         * loop then passes [start, truncated] to handle_step() in place of [start, end]. The default: no event (false).
+         * The fixed-step integrators do not call it (their step is small and they end at the step end, as the Python
+         * engines).
+         */
+        virtual bool truncate_step(const BCLIBC_BaseTrajData &start,
+                                   const BCLIBC_BaseTrajData &end,
+                                   BCLIBC_BaseTrajData &truncated);
     };
 
     using BCLIBC_BaseTrajDataHandlerCompositorIterator = std::vector<BCLIBC_BaseTrajDataHandlerInterface *>::iterator;
@@ -323,6 +338,11 @@ namespace bclibc
 
         BCLIBC_Result<std::monostate> handle_step(const BCLIBC_BaseTrajData &start,
                                                              const BCLIBC_BaseTrajData &end) override;
+
+        /** The first registered handler that reports an event inside the step decides (see the interface). */
+        bool truncate_step(const BCLIBC_BaseTrajData &start,
+                           const BCLIBC_BaseTrajData &end,
+                           BCLIBC_BaseTrajData &truncated) override;
 
         /**
          * @brief Adds a handler to the distribution list.

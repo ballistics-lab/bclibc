@@ -690,13 +690,67 @@ namespace bclibc
         ++this->step_count;
         if (this->step_count >= this->MIN_ITERATIONS_COUNT && data.px > this->range_limit_ft)
         { this->termination_reason_ref = BCLIBC_TerminationReason::TARGET_RANGE_REACHED; BCLIBC_DEBUG("MaxRange limit reached: %.2f > %.2f", data.px, this->range_limit_ft); return std::monostate{}; }
-        if (velocity < this->min_velocity_fps)
-        { this->termination_reason_ref = BCLIBC_TerminationReason::MINIMUM_VELOCITY_REACHED; BCLIBC_DEBUG("MinVelocity termination: v=%.2f < %.2f", velocity, this->min_velocity_fps); return std::monostate{}; }
-        if (data.py < this->max_drop_ft)
-        { this->termination_reason_ref = BCLIBC_TerminationReason::MAXIMUM_DROP_REACHED; BCLIBC_DEBUG("MaxDrop termination: y=%.2f < %.2f", data.py, this->max_drop_ft); return std::monostate{}; }
-        if (data.vy <= 0.0 && this->initial_altitude_ft + data.py < this->min_altitude_ft)
-        { this->termination_reason_ref = BCLIBC_TerminationReason::MINIMUM_ALTITUDE_REACHED; BCLIBC_DEBUG("MinAltitude termination: alt=%.2f < %.2f", this->initial_altitude_ft + data.py, this->min_altitude_ft); }
+        const BCLIBC_TerminationReason limit = this->limit_reached(data, velocity);
+        if (limit != BCLIBC_TerminationReason::NO_TERMINATE)
+        {
+            this->termination_reason_ref = limit;
+            BCLIBC_DEBUG("Limit %d reached: v=%.2f y=%.2f alt=%.2f", (int)limit, velocity, data.py, this->initial_altitude_ft + data.py);
+        }
         return std::monostate{};
+    };
+
+    BCLIBC_TerminationReason BCLIBC_EssentialTerminators::limit_reached(const BCLIBC_BaseTrajData &data, double velocity) const
+    {
+        if (velocity < this->min_velocity_fps) return BCLIBC_TerminationReason::MINIMUM_VELOCITY_REACHED;
+        if (data.py < this->max_drop_ft) return BCLIBC_TerminationReason::MAXIMUM_DROP_REACHED;
+        // downward only: a shot below the minimum altitude that still climbs is not stopped
+        if (data.vy <= 0.0 && this->initial_altitude_ft + data.py < this->min_altitude_ft) return BCLIBC_TerminationReason::MINIMUM_ALTITUDE_REACHED;
+        return BCLIBC_TerminationReason::NO_TERMINATE;
+    }
+
+    bool BCLIBC_EssentialTerminators::truncate_step(
+        const BCLIBC_BaseTrajData &start,
+        const BCLIBC_BaseTrajData &end,
+        BCLIBC_BaseTrajData &truncated)
+    {
+        if (this->termination_reason_ref != BCLIBC_TerminationReason::NO_TERMINATE || !this->initial_seen) return false;
+        const double end_velocity = end.velocity().mag();
+        if (!std::isfinite(end_velocity + end.px + end.py + end.pz)) return false; // handle() reports it
+        // handle() will count this step: the range limit (priority over the others) ends the flight at it
+        if (this->step_count + 1 >= this->MIN_ITERATIONS_COUNT && end.px > this->range_limit_ft) return false;
+        if (this->limit_reached(end, end_velocity) == BCLIBC_TerminationReason::NO_TERMINATE) return false;
+        if (this->limit_reached(start, start.velocity().mag()) != BCLIBC_TerminationReason::NO_TERMINATE) return false;
+        const double dt = end.time - start.time;
+        if (!(dt > 0.0)) return false;
+
+        // The event is the first instant of the step at which a limit holds: bisection on the dense output (position cubic
+        // Hermite, velocity its derivative), 50 halvings take the bracket to dt * 1e-15. `hi` always holds a limit, so the
+        // state returned is on the far side of the limit by the bisection residue and handle() fires on it.
+        double lo = start.time;
+        double hi = end.time;
+        BCLIBC_BaseTrajData hi_state = end;
+        for (int i = 0; i < 50; ++i)
+        {
+            const double mid = 0.5 * (lo + hi);
+            if (!(mid > lo && mid < hi)) break;
+            BCLIBC_BaseTrajData sample;
+            if (!hermite_step::at_time(start, end, mid, sample)) return false;
+            if (this->limit_reached(sample, sample.velocity().mag()) != BCLIBC_TerminationReason::NO_TERMINATE)
+            {
+                hi = mid;
+                hi_state = sample;
+            }
+            else
+            {
+                lo = mid;
+            }
+        }
+        // The limit holds from the very first instant: the flight starts ON the limit (a maximum drop equal to the start
+        // height, for one). That is a shot that starts outside a limit, not an event inside the step: it keeps its first
+        // full step and its terminal row, as above.
+        if (hi - start.time <= 1e-6 * dt) return false; // within rounding of the start (a drop of g t^2 / 2 below a limit at the start height is not representable before ~1e-8 of the step)
+        truncated = hi_state;
+        return true;
     };
 
     // ============================================================================

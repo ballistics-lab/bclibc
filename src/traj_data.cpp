@@ -16,6 +16,16 @@ namespace bclibc
         return this->handle(end);
     }
 
+    bool BCLIBC_BaseTrajDataHandlerInterface::truncate_step(const BCLIBC_BaseTrajData &start,
+                                                            const BCLIBC_BaseTrajData &end,
+                                                            BCLIBC_BaseTrajData &truncated)
+    {
+        (void)start;
+        (void)end;
+        (void)truncated;
+        return false;
+    }
+
     /**
      * @brief Constructs trajectory data from individual scalar components.
      *
@@ -313,6 +323,19 @@ namespace bclibc
             }
         }
         return std::monostate{};
+    }
+
+    bool BCLIBC_BaseTrajDataHandlerCompositor::truncate_step(
+        const BCLIBC_BaseTrajData &start,
+        const BCLIBC_BaseTrajData &end,
+        BCLIBC_BaseTrajData &truncated)
+    {
+        for (auto *handler : this->handlers)
+        {
+            if (handler != nullptr && handler->truncate_step(start, end, truncated))
+                return true;
+        }
+        return false;
     }
 
     // ============================================================================

@@ -158,9 +158,29 @@ static inline void tiny_bclibc__set_error(const char *msg)
         sc->reason_out = reason_out;
     }
 
+    /* The velocity / drop / altitude limit (not the range limit: it has its own step-count gate) that `pt` is beyond, as a
+     * TINY_BCLIBC_TERM_* reason, or TINY_BCLIBC_TERM_NO_TERMINATE. The order is that of bclibc's EssentialTerminators. */
+    static inline int32_t tiny_bclibc__stop_ctrl_limit(const tiny_bclibc__StopCtrl *sc,
+                                                       const TINY_BCLIBC_BaseTrajData *pt)
+    {
+        real_t vel = TINY_BCLIBC_SQRT(pt->vx * pt->vx + pt->vy * pt->vy + pt->vz * pt->vz);
+        if (vel < sc->min_velocity_fps)
+            return TINY_BCLIBC_TERM_MIN_VELOCITY_REACHED;
+        if (pt->py < sc->max_drop_ft)
+            return TINY_BCLIBC_TERM_MAX_DROP_REACHED;
+        if (pt->vy <= REAL_C(0.0))
+        {
+            real_t alt = sc->initial_altitude_ft + pt->py;
+            if (alt < sc->min_altitude_ft)
+                return TINY_BCLIBC_TERM_MIN_ALTITUDE_REACHED;
+        }
+        return TINY_BCLIBC_TERM_NO_TERMINATE;
+    }
+
     static inline void tiny_bclibc__stop_ctrl_check(tiny_bclibc__StopCtrl *sc,
                                                     const TINY_BCLIBC_BaseTrajData *pt)
     {
+        int32_t limit;
         if (*sc->reason_out != TINY_BCLIBC_TERM_NO_TERMINATE)
             return;
         sc->step_count++;
@@ -169,23 +189,9 @@ static inline void tiny_bclibc__set_error(const char *msg)
             *sc->reason_out = TINY_BCLIBC_TERM_TARGET_RANGE_REACHED;
             return;
         }
-        real_t vel = TINY_BCLIBC_SQRT(pt->vx * pt->vx + pt->vy * pt->vy + pt->vz * pt->vz);
-        if (vel < sc->min_velocity_fps)
-        {
-            *sc->reason_out = TINY_BCLIBC_TERM_MIN_VELOCITY_REACHED;
-            return;
-        }
-        if (pt->py < sc->max_drop_ft)
-        {
-            *sc->reason_out = TINY_BCLIBC_TERM_MAX_DROP_REACHED;
-            return;
-        }
-        if (pt->vy <= REAL_C(0.0))
-        {
-            real_t alt = sc->initial_altitude_ft + pt->py;
-            if (alt < sc->min_altitude_ft)
-                *sc->reason_out = TINY_BCLIBC_TERM_MIN_ALTITUDE_REACHED;
-        }
+        limit = tiny_bclibc__stop_ctrl_limit(sc, pt);
+        if (limit != TINY_BCLIBC_TERM_NO_TERMINATE)
+            *sc->reason_out = limit;
     }
 
     /* ════════════════════════════════════════════════════════════════════
@@ -306,6 +312,57 @@ static inline void tiny_bclibc__set_error(const char *msg)
             }
         }
         return tiny_bclibc__hermite_at_time(a, b, REAL_C(0.5) * (lo + hi), out);
+    }
+
+    /* The adaptive loop's pre-check (bclibc: EssentialTerminators::truncate_step). An adaptive step is wide, so a flight that
+     * stops on a velocity / drop / altitude limit must end AT the event and not at the end of the step that crossed it:
+     * when the end of the accepted step [start, end] is beyond a limit that its start is not, `out` is the state at the event
+     * (the first instant of the step's Hermite interpolant, bisected, at which a limit holds) and 1 is returned; the caller
+     * passes [start, out] on and stop_ctrl_check() then fires on it. 0 (no change) when the range limit ends the flight at this
+     * step (it has priority; the filter cuts the rows there), no limit holds at the end, the start is already beyond a limit
+     * or the event is within rounding of the start (a shot that starts outside or on a limit keeps its first full step). */
+    static inline int32_t tiny_bclibc__stop_ctrl_truncate(const tiny_bclibc__StopCtrl *sc,
+                                                          const TINY_BCLIBC_BaseTrajData *start,
+                                                          const TINY_BCLIBC_BaseTrajData *end,
+                                                          TINY_BCLIBC_BaseTrajData *out)
+    {
+        real_t lo, hi, dt;
+        TINY_BCLIBC_BaseTrajData hi_state;
+        int32_t i;
+        if (*sc->reason_out != TINY_BCLIBC_TERM_NO_TERMINATE)
+            return 0;
+        if (sc->step_count + 1 >= 3 && end->px > sc->range_limit_ft)
+            return 0;
+        if (tiny_bclibc__stop_ctrl_limit(sc, end) == TINY_BCLIBC_TERM_NO_TERMINATE)
+            return 0;
+        if (tiny_bclibc__stop_ctrl_limit(sc, start) != TINY_BCLIBC_TERM_NO_TERMINATE)
+            return 0;
+        dt = end->time - start->time;
+        if (!(dt > REAL_C(0.0)))
+            return 0;
+        lo = start->time;
+        hi = end->time;
+        hi_state = *end;
+        for (i = 0; i < 50; i++)
+        {
+            real_t mid = REAL_C(0.5) * (lo + hi);
+            TINY_BCLIBC_BaseTrajData sample;
+            if (!(mid > lo && mid < hi))
+                break;
+            if (!tiny_bclibc__hermite_at_time(start, end, mid, &sample))
+                return 0;
+            if (tiny_bclibc__stop_ctrl_limit(sc, &sample) != TINY_BCLIBC_TERM_NO_TERMINATE)
+            {
+                hi = mid;
+                hi_state = sample;
+            }
+            else
+                lo = mid;
+        }
+        if (hi - start->time <= REAL_C(1e-6) * dt)
+            return 0;
+        *out = hi_state;
+        return 1;
     }
 
     static inline real_t tiny_bclibc__value_vy(const TINY_BCLIBC_BaseTrajData *pt, const void *aux)
@@ -804,6 +861,13 @@ static inline void tiny_bclibc__set_error(const char *msg)
                     tiny_bclibc__set_error("non-finite integration state (NaN or Inf): check the shot, atmosphere and configuration inputs");
                     return TINY_BCLIBC_ERR_RUNTIME;
                 }
+            }
+            {
+                /* A flight that stops on a velocity / drop / altitude limit ends at the event, not at the end of this
+                 * (wide) step (bclibc: BCLIBC_BaseTrajDataHandlerInterface::truncate_step). */
+                TINY_BCLIBC_BaseTrajData truncated;
+                if (tiny_bclibc__stop_ctrl_truncate(&sc, &step_start, &step_end, &truncated))
+                    step_end = truncated;
             }
             if (on_interval(&step_start, &step_end, ctx) != 0)
             {

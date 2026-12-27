@@ -228,6 +228,14 @@ namespace bclibc
                 eng.shot.atmo.update_density_factor_and_mach_for_altitude(
                     eng.shot.alt0 + pos.y, density_ratio, mach_fps);
                 BCLIBC_BaseTrajData step_end(time, pos, velocity, mach_fps);
+                // A flight that stops on a velocity / drop / altitude limit ends at the event, not at the end of this
+                // (wide) step: the handler reports the event on the step's dense output. The state of the integrator
+                // is not used after the stop, so only the step passed on is cut.
+                {
+                    BCLIBC_BaseTrajData truncated;
+                    if (handler.truncate_step(step_start, step_end, truncated))
+                        step_end = truncated;
+                }
                 const auto step_result = handler.handle_step(step_start, step_end);
                 if (has_error(step_result)) return step_result;
                 step_start = step_end;
