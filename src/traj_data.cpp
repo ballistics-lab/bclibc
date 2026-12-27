@@ -904,10 +904,11 @@ namespace bclibc
 
         result.windage_ft = adjusted_range.z + spin_drift;
 
-        // Get atmospheric conditions at current altitude
+        // Get atmospheric conditions at the current ABSOLUTE altitude (launch altitude + height above the muzzle), as the
+        // integrators and the Python spec do: the atmosphere model is anchored at its own base altitude (_a0 = alt0).
         double density_ratio_out, mach_out;
         props.atmo.update_density_factor_and_mach_for_altitude(
-            range_vector.y, density_ratio_out, mach_out);
+            props.alt0 + range_vector.y, density_ratio_out, mach_out);
 
         // Precompute trigonometric values
         const double trajectory_angle = std::atan2(velocity_vector.y, velocity_vector.x);
