@@ -49,6 +49,18 @@ it from the `v3.0.0` tag on (until then it is the git describe of the build). No
   `integrate_at` equals bclibc's to 7e-15 relative (double) in head, tail and cross wind at 5000 ft; `integrate_at(KEY_MACH)` is on the speed of sound too. A consumer that
   read `raw.mach` as a Mach number (tiny-bclibc-wasm-py compared it with the fixture's row `mach`) takes the row's `mach` for that, or divides the raw speed by `raw.mach`.
   New test `raw_mach` (`tiny_bclibc/tests/test_raw_mach.cpp`, double and single precision); no existing test or golden changed.
+- **`tiny_bclibc`: the rows of one accepted step come out ordered by time when several row flags are on.** An adaptive (Tsitouras) step can be wide enough to hold a
+  scheduled row (range, time) and an event row (apex, Mach crossing, zero crossing); `tiny_bclibc__integrate_on_interval` emitted the scheduled rows first and the events
+  after them in discovery order, so with all flags (31) a range row could come before an earlier apex (`rifle223_g1_short`, 100 m row t=0.1088 s before the apex at
+  t=0.0894 s; `custom_drag_table`, the 656 ft row before the apex at 536 ft, and the zero-up / zero-down rows after the range rows of their step). bclibc's
+  `BCLIBC_TrajectoryDataFilter::handle_step` stable-sorts the rows of the step by time (scheduled rows first, so a tie keeps the scheduled row), and the convergence spec
+  requires rows ordered by time. `tiny_bclibc` now queues the step's event rows sorted by time (insertion sort over at most 4 rows: apex, Mach, zero up, zero down) and merges
+  them with the scheduled rows, which are already in time order: same sequence as bclibc, no change of the row set, values or layout (`TINY_BCLIBC_TrajectoryData`, the API
+  and the stream callback are unchanged; the stream callback sees the sorted order). Cost: 4 x `TINY_BCLIBC_BaseTrajData` + 4 flags + 2 counters more in the
+  `integrate` context on the stack (280 bytes in double, 152 in single precision), no malloc, and per step at most 3 comparisons when events exist (none otherwise). Wrappers that sort rows by time to hide it
+  (tiny-wasm-py) can drop the sort, and the MicroPython consumer's strict xfail `tiny-flag-row-order` now passes. New test `flag row order` in the tiny identity test
+  (flags 31, with and without wind, 5 elevations x 3 range steps x time steps 0 / 0.3 s, and 0.037 / 0.05 s in double only; bclibc and tiny rows equal in order, double and single precision); no existing test
+  or golden changed.
 
 ### Changed (BREAKING: the C ABI)
 - **ABI v3 is the only C ABI.** The v2 interface is removed, and with it the `BCLIBCFFI_ShotProps` family (`BCLIBCFFI_ShotProps`, `BCLIBCFFI_Atmosphere`,
