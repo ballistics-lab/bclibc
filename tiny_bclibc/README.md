@@ -390,7 +390,7 @@ real_t tiny_bclibc_calculate_ogw(real_t weight_grain, real_t vel_fps);     // â†
 | `TINY_BCLIBC_Coriolis` | Coriolis pre-computed sines/cosines |
 | `TINY_BCLIBC_TrajectoryRequest` | Step / range / filter config |
 | `TINY_BCLIBC_TrajectoryData` | Full output row (16 fields) |
-| `TINY_BCLIBC_BaseTrajData` | Raw integrator state (time, position, velocity, mach) |
+| `TINY_BCLIBC_BaseTrajData` | Raw integrator state (time, position, velocity, `mach` = the local speed of sound in fps, as bclibc's; the Mach number of a point is `TINY_BCLIBC_TrajectoryData.mach`) |
 
 ### Interpolation keys (`TINY_BCLIBC_InterpKey`)
 
@@ -468,17 +468,21 @@ iOS), a browser, or Node.
 
 ```bash
 pip install ziglang          # or: zig on PATH, or CC="clang --sysroot=<wasi-sysroot>"
-tiny_bclibc/build_wasm.sh    # -> build/wasm/tiny_bclibc_dp.wasm (~54 KB), tiny_bclibc_sp.wasm (~42 KB)
+tiny_bclibc/build_wasm.sh    # -> build/wasm/tiny_bclibc_dp.wasm (~64 KB), tiny_bclibc_sp.wasm (~52 KB)
 ```
 
 A bare JS host can pass only numbers, so `wasm/tiny_bclibc_wasm.c` flattens the C API into a
-few exports (`tbw_input`, `tbw_integrate`, `tbw_find_zero_point`, `tbw_output`, ...) that
+few exports (`tbw_input`, `tbw_integrate`, `tbw_find_zero_point`, `tbw_find_zero_angle_ridder`, `tbw_output`, ...) that
 exchange two `double` buffers in linear memory: one serialized shot in, and the result header plus
 rows out. `tbw_integrate` runs `tiny_bclibc_integrate_stream` and collects the rows inside the
 module, so one call is one host round trip. I/O is `double` in both precisions. The buffer
 layouts are documented at the top of that file. For a Python consumer, see py-ballisticcalc's
 `examples/tiny_bclibc_wasm` (a py_ballisticcalc engine that runs these modules in JSContext,
 WebKitGTK's JavaScriptCore or Node).
+
+`tests/wasm/test_wasm_exports.mjs` (Node, run after `build_wasm.sh`) smoke-tests the modules: no imports, the whole export
+list including the Ridder-only zero searches (`tbw_find_zero_angle_ridder`, `tbw_find_zero_point_ridder`, laid out as the
+Newton-first pair), and the raw `mach` of `tbw_integrate_at` (the speed of sound in fps) with and without a wind.
 
 ## Project structure
 
