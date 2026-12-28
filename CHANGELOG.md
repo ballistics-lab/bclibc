@@ -26,6 +26,8 @@ it from the `v3.0.0` tag on (until then it is the git describe of the build). No
   and was not affected. A root found by the sign change of a non-empty interval is one crossing (the next interval starts on the far side of it), so only the guard at the
   end of the interval is dropped. New `tiny_bclibc/tests/test_degenerate_limits.cpp`: the ZERO_DOWN rows, the max-range search through `integrate`, and max range / apex / zero
   with a minimum velocity 0, a minimum altitude 0 / -1e9 and a maximum drop 0, tiny_bclibc against bclibc.
+  In `tiny_bclibc` (float, and double with a fused multiply-add) the root of that last step is within an ulp of the end: it is accepted at `u = 1` too, and the end points of
+  the cubic are the given values `y0` / `y1`, not the rounded sum of its coefficients (a `y1` a hair beyond zero came out as `>= 0`).
 - **The adaptive engines end a flight AT the event that stops it (minimum velocity, minimum altitude, maximum drop), not at the end of the accepted step that crossed
   it.** Cash-Karp, Dormand-Prince and Tsitouras take steps up to `64 x calc_step` (about 0.16 s at the default step); `EssentialTerminators` set the stop reason only
   after the whole step, and `TrajectoryDataFilter::finalize` appended that step end as the terminal row (rows between the event and the step end could be emitted too:

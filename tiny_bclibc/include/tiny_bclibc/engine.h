@@ -1011,8 +1011,11 @@ static inline void tiny_bclibc__set_error(const char *msg)
         for (int32_t i = 1; i < n_points; i++)
         {
             real_t lo = points[i - 1], hi = points[i];
-            real_t flo = ((a * lo + b) * lo + c) * lo + y0;
-            const real_t fhi = ((a * hi + b) * hi + c) * hi + y0;
+            /* the end points are the given values, not the polynomial's sum (a + b + c + y0 differs from y1 by the rounding of
+             * the sum: in float, and with a fused multiply-add, a y1 a hair beyond zero came out as >= 0 and the crossing at
+             * the end of the last step was lost) */
+            real_t flo = lo == REAL_C(0.0) ? y0 : ((a * lo + b) * lo + c) * lo + y0;
+            const real_t fhi = hi == REAL_C(1.0) ? y1 : ((a * hi + b) * hi + c) * hi + y0;
             if (flo == REAL_C(0.0) && lo > REAL_C(1e-12) && lo < REAL_C(1.0) - REAL_C(1e-12))
                 out_roots[n_roots++] = lo;
             if ((flo < REAL_C(0.0)) == (fhi < REAL_C(0.0)))
@@ -1032,9 +1035,10 @@ static inline void tiny_bclibc__set_error(const char *msg)
             /* A root at the very end of the interval is a root (as bclibc's): the step that ends the flight at a limit (a
              * maximum drop of 0 against a line of sight at the muzzle height, a velocity limit) ends 1e-15 of its length
              * past the crossing, and the next step, where it would be found again, never comes. The sign change over
-             * [lo, hi] makes it one crossing: the next interval starts on the far side of it. */
+             * [lo, hi] makes it one crossing: the next interval starts on the far side of it. In float the root of such a
+             * step lies within 1 ulp of the end and the midpoint of [1 - ulp, 1] rounds to 1: it is accepted (<= 1). */
             const real_t root = REAL_C(0.5) * (lo + hi);
-            if (root > REAL_C(1e-12) && root < REAL_C(1.0))
+            if (root > REAL_C(1e-12) && root <= REAL_C(1.0))
                 out_roots[n_roots++] = root;
         }
         return n_roots;
