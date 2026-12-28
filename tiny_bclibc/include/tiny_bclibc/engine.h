@@ -926,6 +926,11 @@ static inline void tiny_bclibc__set_error(const char *msg)
         void *stream_ctx;
         int32_t stream_stop;
         TINY_BCLIBC_BaseTrajData last_raw;
+        /* The terminal row (tiny_bclibc__integrate_finish): the time of the last row and whether a row without an event flag (a
+         * range / time sample, or the start row) lies on that instant. */
+        int32_t any_row;
+        real_t last_row_time;
+        int32_t plain_row_at_last;
         /* Event rows (apex, Mach, zero crossings) of the accepted step being filtered, sorted by time and waiting for the scheduled
          * (range / time) rows that precede them in time. At most one row per event flag (apex, Mach, zero up, zero down). */
         int32_t pend_n;
@@ -939,6 +944,15 @@ static inline void tiny_bclibc__set_error(const char *msg)
                                                    int32_t flag)
     {
         c->total++;
+        if (!c->any_row || pt->time > c->last_row_time)
+        {
+            c->any_row = 1;
+            c->last_row_time = pt->time;
+            c->plain_row_at_last = 0;
+        }
+        if (pt->time == c->last_row_time && !(flag & (TINY_BCLIBC_TRAJ_FLAG_ZERO | TINY_BCLIBC_TRAJ_FLAG_MACH |
+                                                       TINY_BCLIBC_TRAJ_FLAG_APEX | TINY_BCLIBC_TRAJ_FLAG_MRT)))
+            c->plain_row_at_last = 1;
         if (c->stream_cb)
         {
             TINY_BCLIBC_TrajectoryData full;
@@ -1069,9 +1083,25 @@ static inline void tiny_bclibc__set_error(const char *msg)
                 ff &= ~(TINY_BCLIBC_TRAJ_FLAG_ZERO | TINY_BCLIBC_TRAJ_FLAG_MRT);
         }
         c->active_flags = ff;
-        if (req->range_step_ft > REAL_C(0.0) || req->time_step > REAL_C(0.0))
-            tiny_bclibc__integrate_emit(c, pt, TINY_BCLIBC_TRAJ_FLAG_RANGE);
+        /* the start row is always recorded (bclibc's filter): a RANGE row when a range / time schedule is asked for, else flag 0 */
+        tiny_bclibc__integrate_emit(c, pt, (req->range_step_ft > REAL_C(0.0) || req->time_step > REAL_C(0.0))
+                                               ? TINY_BCLIBC_TRAJ_FLAG_RANGE
+                                               : TINY_BCLIBC_TRAJ_FLAG_NONE);
         return 0;
+    }
+
+    /* The terminal row of a flight that stopped on a limit: bclibc's BCLIBC_TrajectoryDataFilter::finalize. A flight that did not
+     * reach the range limit (the reason is not TARGET_RANGE_REACHED) ends with a row of its own, flag 0, at the state of the last
+     * accepted step (cut at the event that stopped it): when the last row is earlier, or when only event rows (ZERO / MACH / APEX /
+     * MRT, e.g. the ZERO_DOWN crossing a maximum-drop-0 flight ends at) lie on that instant. A row without an event flag on the
+     * last instant is the terminal row already. Not appended after a stop requested by the stream callback. */
+    static inline void tiny_bclibc__integrate_finish(tiny_bclibc__IntegrateCtx *c, int32_t reason)
+    {
+        if (reason == TINY_BCLIBC_TERM_TARGET_RANGE_REACHED || !c->any_row || c->stream_stop)
+            return;
+        const real_t t = c->last_raw.time;
+        if (t > c->last_row_time || (t == c->last_row_time && !c->plain_row_at_last))
+            tiny_bclibc__integrate_emit(c, &c->last_raw, TINY_BCLIBC_TRAJ_FLAG_NONE);
     }
 
     /* Queues an event row of the step being filtered, keeping the queue sorted by time (insertion sort, stable: equal times keep
@@ -1266,6 +1296,8 @@ static inline void tiny_bclibc__set_error(const char *msg)
                                                tiny_bclibc__integrate_on_first,
                                                tiny_bclibc__integrate_on_interval,
                                                &ctx, &reason);
+        if (rc == TINY_BCLIBC_OK)
+            tiny_bclibc__integrate_finish(&ctx, reason);
 
         *out_written = ctx.written;
         *out_total = ctx.total;
@@ -1305,6 +1337,8 @@ static inline void tiny_bclibc__set_error(const char *msg)
                                                tiny_bclibc__integrate_on_first,
                                                tiny_bclibc__integrate_on_interval,
                                                &ctx, &reason);
+        if (rc == TINY_BCLIBC_OK)
+            tiny_bclibc__integrate_finish(&ctx, reason);
 
         *out_total = ctx.total;
         *out_reason = reason;

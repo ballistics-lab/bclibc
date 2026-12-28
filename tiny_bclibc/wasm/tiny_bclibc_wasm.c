@@ -36,7 +36,8 @@
  *
  * Output layout (doubles):
  *   [0] status (TINY_BCLIBC_Status, 0 = OK)
- *   tbw_integrate:        [1] termination reason, [2] total rows, [3] n rows stored,
+ *   tbw_integrate:        [1] termination reason, [2] total rows, [3] n rows stored (a flight stopped on a limit ends with a
+ *                         terminal row, flag 0: it is the last row, and [4..11] is its state),
  *                         [4..11] final raw state (time, px, py, pz, vx, vy, vz, mach = speed of sound, fps),
  *                         [12..] n x TBW_ROW rows
  *   tbw_find_zero_point:  [1] angle_rad, [2..17] one TBW_ROW row

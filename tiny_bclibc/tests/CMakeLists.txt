@@ -209,3 +209,12 @@ endif()
 message(STATUS "tiny_bclibc identity test configured")
 message(STATUS "  bclibc root : ${BCLIBC_ROOT}")
 message(STATUS "  tiny_bclibc root: ${TINY_BCLIBC_ROOT}")
+
+# ── test_fixture_stop_rows ────────────────────────────────────────────────
+# The two stop-on-a-limit integrate cases of the convergence fixture: the terminal row, out_total, the stream.
+add_executable(test_fixture_stop_rows test_fixture_stop_rows.cpp)
+target_include_directories(test_fixture_stop_rows PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_fixture_stop_rows PRIVATE ${TINY_BCLIBC_HEADERS_TARGET})
+target_compile_features(test_fixture_stop_rows PRIVATE cxx_std_17)
+add_test(NAME fixture_stop_rows COMMAND test_fixture_stop_rows)
+set_tests_properties(fixture_stop_rows PROPERTIES TIMEOUT 120)
