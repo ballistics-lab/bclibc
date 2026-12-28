@@ -11,6 +11,17 @@ The C ABI v3 release: the version of the interface is `BCLIBCFFI_ABI_VERSION_*` 
 it from the `v3.0.0` tag on (until then it is the git describe of the build). Nothing here is tagged or released.
 
 ### Fixed
+- **A crossing at the very end of an integration interval is reported (`hermite_scalar_roots`, `tiny_bclibc__hermite_scalar_roots`): a flight that ends at a limit no longer loses
+  the ZERO_DOWN / ZERO_UP row of a crossing that coincides with it.** A root in the last `1e-12` of the interval was dropped on the assumption that the next interval finds it;
+  the interval that ends the flight never has a next one. Since the adaptive engines end a flight AT the event (#64) the end of the last step lies `~1e-15` of the step past the
+  limit, so with a maximum drop of 0 ("stop at muzzle level", the limit of every maximum-range search of py-ballisticcalc's `BaseIntegrationEngine`) and a line of sight at the
+  muzzle height (sight height 0) the descending crossing of the line of sight, which is that limit, was at `u = 1 - 1e-15` of the last step and was dropped: `integrate` with the
+  ZERO_DOWN filter returned the start row alone, the search saw "no crossing" at every elevation and `find_max_range` gave 0 (py-ballisticcalc `test_find_max_range`,
+  `Calculator(cMinimumVelocity=0)` and `tiny_bclibc_ctypes`: 0 ft instead of 194.1 m; the native `find_max_range` of bclibc and tiny_bclibc did not use the integrate rows and was
+  right). The velocity limit 0 was not the cause (`cMinimumVelocity = 0` and the default behave alike); a shot with a sight height above 0 has its limit below the line of sight
+  and was not affected. A root found by the sign change of a non-empty interval is one crossing (the next interval starts on the far side of it), so only the guard at the
+  end of the interval is dropped. New `tiny_bclibc/tests/test_degenerate_limits.cpp`: the ZERO_DOWN rows, the max-range search through `integrate`, and max range / apex / zero
+  with a minimum velocity 0, a minimum altitude 0 / -1e9 and a maximum drop 0, tiny_bclibc against bclibc.
 - **The adaptive engines end a flight AT the event that stops it (minimum velocity, minimum altitude, maximum drop), not at the end of the accepted step that crossed
   it.** Cash-Karp, Dormand-Prince and Tsitouras take steps up to `64 x calc_step` (about 0.16 s at the default step); `EssentialTerminators` set the stop reason only
   after the whole step, and `TrajectoryDataFilter::finalize` appended that step end as the terminal row (rows between the event and the step end could be emitted too:

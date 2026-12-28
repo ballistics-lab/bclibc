@@ -1029,8 +1029,12 @@ static inline void tiny_bclibc__set_error(const char *msg)
                     flo = fm;
                 }
             }
+            /* A root at the very end of the interval is a root (as bclibc's): the step that ends the flight at a limit (a
+             * maximum drop of 0 against a line of sight at the muzzle height, a velocity limit) ends 1e-15 of its length
+             * past the crossing, and the next step, where it would be found again, never comes. The sign change over
+             * [lo, hi] makes it one crossing: the next interval starts on the far side of it. */
             const real_t root = REAL_C(0.5) * (lo + hi);
-            if (root > REAL_C(1e-12) && root < REAL_C(1.0) - REAL_C(1e-12))
+            if (root > REAL_C(1e-12) && root < REAL_C(1.0))
                 out_roots[n_roots++] = root;
         }
         return n_roots;

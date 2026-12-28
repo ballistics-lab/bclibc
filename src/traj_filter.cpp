@@ -56,8 +56,12 @@ namespace bclibc
                     if ((flo < 0.0) != (fm < 0.0)) hi = mid;
                     else { lo = mid; flo = fm; }
                 }
+                // A root at the very end of the interval is a root: the step that ends the flight at a limit (a maximum
+                // drop of 0 against a line of sight at the muzzle height, a velocity limit) ends 1e-15 of its length past
+                // the crossing, and the next step, where it would be found again, never comes. The sign change over
+                // [lo, hi] makes it one crossing: the next interval starts on the far side of it.
                 const double root = 0.5 * (lo + hi);
-                if (root > 1e-12 && root < 1.0 - 1e-12) roots.push_back(root);
+                if (root > 1e-12 && root < 1.0) roots.push_back(root);
             }
             return roots;
         }
