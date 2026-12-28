@@ -11,6 +11,10 @@ The C ABI v3 release: the version of the interface is `BCLIBCFFI_ABI_VERSION_*` 
 it from the `v3.0.0` tag on (until then it is the git describe of the build). Nothing here is tagged or released.
 
 ### Fixed
+- **`tiny_bclibc_find_apex` refuses a shot that is not aimed above the horizontal, as bclibc does.** `BCLIBC_BaseEngine::find_apex` returns an invalid-argument error ("Barrel
+  elevation must be greater than 0 to find apex") for `barrel_elevation <= 0` (py-ballisticcalc: `ValueError`); tiny_bclibc answered OK with a row at the muzzle (distance 0) for
+  elevation 0, and a runtime error (`TINY_BCLIBC_ERR_RUNTIME`) for a negative one. It now returns `TINY_BCLIBC_ERR_INVALID_ARG` (after the gravity check, as bclibc). Wrappers that
+  map the status (`tbw_find_apex` returns and stores the code unchanged) see 5 instead of 0 / 1 for these shots. No convergence fixture case is affected (all `find_apex` shots climb).
 - **A crossing at the very end of an integration interval is reported (`hermite_scalar_roots`, `tiny_bclibc__hermite_scalar_roots`): a flight that ends at a limit no longer loses
   the ZERO_DOWN / ZERO_UP row of a crossing that coincides with it.** A root in the last `1e-12` of the interval was dropped on the assumption that the next interval finds it;
   the interval that ends the flight never has a next one. Since the adaptive engines end a flight AT the event (#64) the end of the last step lies `~1e-15` of the step past the

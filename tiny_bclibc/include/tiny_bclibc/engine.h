@@ -1547,6 +1547,18 @@ static inline void tiny_bclibc__set_error(const char *msg)
             tiny_bclibc__set_error("tiny_bclibc_find_apex: NULL argument");
             return TINY_BCLIBC_ERR_INVALID_ARG;
         }
+        {
+            /* as bclibc's find_apex (and py-ballisticcalc's: ValueError): a shot that is not aimed above the horizontal has
+             * no apex (it never climbs), so it is an invalid argument, not a row at the muzzle. The gravity is checked first. */
+            const int32_t rc_g = tiny_bclibc__check_gravity(&props->cfg);
+            if (rc_g != TINY_BCLIBC_OK)
+                return rc_g;
+            if (props->barrel_elevation <= REAL_C(0.0))
+            {
+                tiny_bclibc__set_error("tiny_bclibc_find_apex: Barrel elevation must be greater than 0 to find apex");
+                return TINY_BCLIBC_ERR_INVALID_ARG;
+            }
+        }
         TINY_BCLIBC_BaseTrajData raw;
         /* as bclibc's find_apex: the search for the apex does not stop on the minimum velocity (props is const: a copy) */
         TINY_BCLIBC_ShotProps p_apex = *props;

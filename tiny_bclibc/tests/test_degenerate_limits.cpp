@@ -317,6 +317,38 @@ namespace
         CHECK(ref > 0.0 && std::fabs(got - ref) < 0.5 + 1e-3 * ref, "[%s] max range through integrate %g vs bclibc %g", c.name,
               got, ref);
     }
+
+    // find_apex needs a shot that climbs: bclibc (and py's ValueError) refuse an elevation <= 0 with an invalid-argument
+    // error; tiny answered OK with a row at the muzzle (distance 0).
+    void run_apex_elevation()
+    {
+        std::printf("apex of a shot that does not climb\n");
+        const double els[] = {0.0, -0.001, -0.3, 1e-9, 0.02};
+        for (const double el : els)
+        {
+            Case c = {"apex elevation", G7_BASIC::BC, G7_BASIC::MV_FPS, 0.1, el, 50.0, kDefaultConfig.cMaximumDrop,
+                      kDefaultConfig.cMinimumAltitude};
+            bclibc::BCLIBC_BaseEngine bc;
+            init_bc(bc, c);
+            bclibc::BCLIBC_BaseTrajData bc_apex;
+            auto bres = bc.find_apex(bc_apex);
+            const bool bc_ok = !bclibc::has_error(bres);
+            TINY_BCLIBC_CurvePoint curve[kG7TableSize];
+            TINY_BCLIBC_ShotProps props;
+            CHECK(tiny_props(&props, curve, c) == TINY_BCLIBC_OK, "build");
+            TINY_BCLIBC_TrajectoryData apex;
+            const int rc = tiny_bclibc_find_apex(&props, &apex);
+            std::printf("  elevation %g: tiny rc=%d, bclibc %s\n", el, rc, bc_ok ? "ok" : "ERR");
+            CHECK(bc_ok == (rc == TINY_BCLIBC_OK), "elevation %g: tiny rc=%d, bclibc ok=%d", el, rc, (int)bc_ok);
+            if (el <= 0.0)
+            {
+                CHECK(!bc_ok, "bclibc must refuse elevation %g", el);
+                CHECK(rc == TINY_BCLIBC_ERR_INVALID_ARG, "elevation %g: rc=%d, want INVALID_ARG", el, rc);
+            }
+            else
+                CHECK(rc == TINY_BCLIBC_OK, "elevation %g: rc=%d", el, rc);
+        }
+    }
 } // namespace
 
 int main()
@@ -338,6 +370,7 @@ int main()
     };
     for (const Case &c : cases)
         run_case(c);
+    run_apex_elevation();
     std::printf("max range searched through integrate\n");
     for (const Case &c : cases)
         run_py_style(c);
