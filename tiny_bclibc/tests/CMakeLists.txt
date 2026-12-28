@@ -160,6 +160,15 @@ target_compile_features(test_min_velocity PRIVATE cxx_std_17)
 add_test(NAME min_velocity COMMAND test_min_velocity)
 set_tests_properties(min_velocity PROPERTIES TIMEOUT 300)
 
+# ── test_degenerate_limits ────────────────────────────────────────────────
+# Degenerate stop limits (min velocity 0, min altitude 0 / very negative, max drop 0) of max range / apex / zero, tiny against bclibc.
+add_executable(test_degenerate_limits test_degenerate_limits.cpp)
+target_include_directories(test_degenerate_limits PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_degenerate_limits PRIVATE bclibc_identity_lib ${TINY_BCLIBC_HEADERS_TARGET})
+target_compile_features(test_degenerate_limits PRIVATE cxx_std_17)
+add_test(NAME degenerate_limits COMMAND test_degenerate_limits)
+set_tests_properties(degenerate_limits PROPERTIES TIMEOUT 300)
+
 # ── test_cant_max_range_bracket ───────────────────────────────────────────
 # The max-range search of a canted shot brackets only the reachable elevations asin(R) (class C38): the close zero at cant 60 deg
 # and a scan of the reachable elevations as the reference of the maximum range. Headers only.

@@ -1020,8 +1020,11 @@ static inline void tiny_bclibc__set_error(const char *msg)
         for (int32_t i = 1; i < n_points; i++)
         {
             real_t lo = points[i - 1], hi = points[i];
-            real_t flo = ((a * lo + b) * lo + c) * lo + y0;
-            const real_t fhi = ((a * hi + b) * hi + c) * hi + y0;
+            /* the end points are the given values, not the polynomial's sum (a + b + c + y0 differs from y1 by the rounding of
+             * the sum: in float, and with a fused multiply-add, a y1 a hair beyond zero came out as >= 0 and the crossing at
+             * the end of the last step was lost) */
+            real_t flo = lo == REAL_C(0.0) ? y0 : ((a * lo + b) * lo + c) * lo + y0;
+            const real_t fhi = hi == REAL_C(1.0) ? y1 : ((a * hi + b) * hi + c) * hi + y0;
             if (flo == REAL_C(0.0) && lo > REAL_C(1e-12) && lo < REAL_C(1.0) - REAL_C(1e-12))
                 out_roots[n_roots++] = lo;
             if ((flo < REAL_C(0.0)) == (fhi < REAL_C(0.0)))
@@ -1038,8 +1041,13 @@ static inline void tiny_bclibc__set_error(const char *msg)
                     flo = fm;
                 }
             }
+            /* A root at the very end of the interval is a root (as bclibc's): the step that ends the flight at a limit (a
+             * maximum drop of 0 against a line of sight at the muzzle height, a velocity limit) ends 1e-15 of its length
+             * past the crossing, and the next step, where it would be found again, never comes. The sign change over
+             * [lo, hi] makes it one crossing: the next interval starts on the far side of it. In float the root of such a
+             * step lies within 1 ulp of the end and the midpoint of [1 - ulp, 1] rounds to 1: it is accepted (<= 1). */
             const real_t root = REAL_C(0.5) * (lo + hi);
-            if (root > REAL_C(1e-12) && root < REAL_C(1.0) - REAL_C(1e-12))
+            if (root > REAL_C(1e-12) && root <= REAL_C(1.0))
                 out_roots[n_roots++] = root;
         }
         return n_roots;
@@ -1593,6 +1601,18 @@ static inline void tiny_bclibc__set_error(const char *msg)
         {
             tiny_bclibc__set_error("tiny_bclibc_find_apex: NULL argument");
             return TINY_BCLIBC_ERR_INVALID_ARG;
+        }
+        {
+            /* as bclibc's find_apex (and py-ballisticcalc's: ValueError): a shot that is not aimed above the horizontal has
+             * no apex (it never climbs), so it is an invalid argument, not a row at the muzzle. The gravity is checked first. */
+            const int32_t rc_g = tiny_bclibc__check_gravity(&props->cfg);
+            if (rc_g != TINY_BCLIBC_OK)
+                return rc_g;
+            if (props->barrel_elevation <= REAL_C(0.0))
+            {
+                tiny_bclibc__set_error("tiny_bclibc_find_apex: Barrel elevation must be greater than 0 to find apex");
+                return TINY_BCLIBC_ERR_INVALID_ARG;
+            }
         }
         TINY_BCLIBC_BaseTrajData raw;
         /* as bclibc's find_apex: the search for the apex does not stop on the minimum velocity (props is const: a copy) */
