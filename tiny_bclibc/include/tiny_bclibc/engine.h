@@ -908,6 +908,9 @@ static inline void tiny_bclibc__set_error(const char *msg)
      *  Interval-based filter (Cash-Karp consumer) — UNCHANGED
      * ════════════════════════════════════════════════════════════════════ */
 
+    /* Event rows one accepted step can hold: apex, Mach, zero up and zero down, each at most once (its flag is cleared on emission). */
+#define TINY_BCLIBC__MAX_STEP_EVENTS 4
+
     typedef struct tiny_bclibc__IntegrateCtx
     {
         const TINY_BCLIBC_ShotProps *props;
@@ -923,6 +926,12 @@ static inline void tiny_bclibc__set_error(const char *msg)
         void *stream_ctx;
         int32_t stream_stop;
         TINY_BCLIBC_BaseTrajData last_raw;
+        /* Event rows (apex, Mach, zero crossings) of the accepted step being filtered, sorted by time and waiting for the scheduled
+         * (range / time) rows that precede them in time. At most one row per event flag (apex, Mach, zero up, zero down). */
+        int32_t pend_n;
+        int32_t pend_i;
+        int32_t pend_flag[TINY_BCLIBC__MAX_STEP_EVENTS];
+        TINY_BCLIBC_BaseTrajData pend_row[TINY_BCLIBC__MAX_STEP_EVENTS];
     } tiny_bclibc__IntegrateCtx;
 
     static inline void tiny_bclibc__integrate_emit(tiny_bclibc__IntegrateCtx *c,
@@ -1057,6 +1066,41 @@ static inline void tiny_bclibc__set_error(const char *msg)
         return 0;
     }
 
+    /* Queues an event row of the step being filtered, keeping the queue sorted by time (insertion sort, stable: equal times keep
+     * their discovery order: apex, Mach, zero crossings). */
+    static inline void tiny_bclibc__queue_event(tiny_bclibc__IntegrateCtx *c, const TINY_BCLIBC_BaseTrajData *pt, int32_t flag)
+    {
+        int32_t j = c->pend_n++;
+        while (j > 0 && c->pend_row[j - 1].time > pt->time)
+        {
+            c->pend_row[j] = c->pend_row[j - 1];
+            c->pend_flag[j] = c->pend_flag[j - 1];
+            j--;
+        }
+        c->pend_row[j] = *pt;
+        c->pend_flag[j] = flag;
+    }
+
+    /* Emits the queued event rows that precede `until_time` (all of them for +inf). */
+    static inline void tiny_bclibc__flush_events(tiny_bclibc__IntegrateCtx *c, real_t until_time, int all)
+    {
+        while (c->pend_i < c->pend_n && (all || c->pend_row[c->pend_i].time < until_time))
+        {
+            tiny_bclibc__integrate_emit(c, &c->pend_row[c->pend_i], c->pend_flag[c->pend_i]);
+            c->pend_i++;
+        }
+    }
+
+    /* A scheduled (range / time) row of the step being filtered: the event rows earlier in time come out first. bclibc's
+     * BCLIBC_TrajectoryDataFilter::handle_step stable-sorts the rows of one accepted step by time (scheduled rows first, then
+     * events, so a tie keeps the scheduled row first); the scheduled rows of a step are already in time order, so merging them
+     * with the sorted events gives the same sequence without holding the scheduled rows. */
+    static inline void tiny_bclibc__emit_scheduled(tiny_bclibc__IntegrateCtx *c, const TINY_BCLIBC_BaseTrajData *pt)
+    {
+        tiny_bclibc__flush_events(c, pt->time, 0);
+        tiny_bclibc__integrate_emit(c, pt, TINY_BCLIBC_TRAJ_FLAG_RANGE);
+    }
+
     /* Time rows of [start, end] up to time `until` (strictly before it when exclusive). A RANGE row restarts the time
      * schedule from its own time (c->time_of_last), so the time rows due before it are emitted first: a wide adaptive step
      * holds both the last time row and the range-limit row, and the time loop that ran after the range loop found its
@@ -1077,7 +1121,7 @@ static inline void tiny_bclibc__set_error(const char *msg)
             if (!tiny_bclibc__hermite_at_time(start, end, rt, &r))
                 break;
             c->time_of_last = rt;
-            tiny_bclibc__integrate_emit(c, &r, TINY_BCLIBC_TRAJ_FLAG_RANGE);
+            tiny_bclibc__emit_scheduled(c, &r);
         }
     }
 
@@ -1088,51 +1132,16 @@ static inline void tiny_bclibc__set_error(const char *msg)
         const TINY_BCLIBC_TrajectoryRequest *req = c->req;
         c->last_raw = *end;
 
-        if (req->range_step_ft > REAL_C(0.0))
-        {
-            while ((real_t)(c->range_step_index + 1) * req->range_step_ft <= end->px + REAL_C(1e-9))
-            {
-                real_t rd = (real_t)(c->range_step_index + 1) * req->range_step_ft;
-                if (rd > req->range_limit_ft + REAL_C(1e-9))
-                    break;
-                TINY_BCLIBC_BaseTrajData r;
-                if (TINY_BCLIBC_FABS(rd - end->px) < REAL_C(1e-9))
-                    r = *end;
-                else if (!tiny_bclibc__hermite_at_x(start, end, rd, &r))
-                    break;
-                tiny_bclibc__emit_time_rows(c, start, end, r.time, 1);
-                c->range_step_index++;
-                tiny_bclibc__integrate_emit(c, &r, TINY_BCLIBC_TRAJ_FLAG_RANGE);
-                c->time_of_last = r.time;
-            }
-        }
-
-        /* The time schedule ends where the trajectory does (as bclibc's TrajectoryDataFilter::handle_step): a wide adaptive step
-         * that crosses the range limit holds the row at the limit and, when the time step is shorter than the part of the step
-         * past it, time rows after it. The step that crosses the limit is the last one, so no row may lie past the limit: cut the
-         * schedule at the time of the crossing. A step that starts past the limit (the limit is not tested before the third step)
-         * holds no time row at all. */
-        {
-            real_t time_rows_until = end->time;
-            int32_t emit_now = 1;
-            if (req->time_step > REAL_C(0.0) && end->px > req->range_limit_ft)
-            {
-                TINY_BCLIBC_BaseTrajData at_limit;
-                if (start->px > req->range_limit_ft)
-                    emit_now = 0;
-                else if (tiny_bclibc__hermite_at_x(start, end, req->range_limit_ft, &at_limit) && at_limit.time < time_rows_until)
-                    time_rows_until = at_limit.time;
-            }
-            if (emit_now)
-                tiny_bclibc__emit_time_rows(c, start, end, time_rows_until, 0);
-        }
-
+        /* The events of the step first (they do not depend on the scheduled rows), queued sorted by time; the scheduled rows then
+         * merge with them (tiny_bclibc__emit_scheduled), so the rows of a step come out ordered by time as in bclibc. */
+        c->pend_n = 0;
+        c->pend_i = 0;
         if ((c->active_flags & TINY_BCLIBC_TRAJ_FLAG_APEX) &&
             start->vy > REAL_C(0.0) && end->vy <= REAL_C(0.0))
         {
             TINY_BCLIBC_BaseTrajData r;
             if (tiny_bclibc__hermite_at_value(start, end, tiny_bclibc__value_vy, NULL, REAL_C(0.0), &r))
-                tiny_bclibc__integrate_emit(c, &r, TINY_BCLIBC_TRAJ_FLAG_APEX);
+                tiny_bclibc__queue_event(c, &r, TINY_BCLIBC_TRAJ_FLAG_APEX);
             c->active_flags &= ~TINY_BCLIBC_TRAJ_FLAG_APEX;
         }
 
@@ -1141,7 +1150,7 @@ static inline void tiny_bclibc__set_error(const char *msg)
         {
             TINY_BCLIBC_BaseTrajData r;
             if (tiny_bclibc__hermite_at_value(start, end, tiny_bclibc__value_mach, NULL, REAL_C(0.0), &r))
-                tiny_bclibc__integrate_emit(c, &r, TINY_BCLIBC_TRAJ_FLAG_MACH);
+                tiny_bclibc__queue_event(c, &r, TINY_BCLIBC_TRAJ_FLAG_MACH);
             c->active_flags &= ~TINY_BCLIBC_TRAJ_FLAG_MACH;
         }
 
@@ -1167,11 +1176,53 @@ static inline void tiny_bclibc__set_error(const char *msg)
                                                : TINY_BCLIBC_TRAJ_FLAG_ZERO_DOWN;
                 if (c->active_flags & cross_flag)
                 {
-                    tiny_bclibc__integrate_emit(c, &r, cross_flag);
+                    tiny_bclibc__queue_event(c, &r, cross_flag);
                     c->active_flags &= ~cross_flag;
                 }
             }
         }
+
+        if (req->range_step_ft > REAL_C(0.0))
+        {
+            while ((real_t)(c->range_step_index + 1) * req->range_step_ft <= end->px + REAL_C(1e-9))
+            {
+                real_t rd = (real_t)(c->range_step_index + 1) * req->range_step_ft;
+                if (rd > req->range_limit_ft + REAL_C(1e-9))
+                    break;
+                TINY_BCLIBC_BaseTrajData r;
+                if (TINY_BCLIBC_FABS(rd - end->px) < REAL_C(1e-9))
+                    r = *end;
+                else if (!tiny_bclibc__hermite_at_x(start, end, rd, &r))
+                    break;
+                tiny_bclibc__emit_time_rows(c, start, end, r.time, 1);
+                c->range_step_index++;
+                tiny_bclibc__emit_scheduled(c, &r);
+                c->time_of_last = r.time;
+            }
+        }
+
+        /* The time schedule ends where the trajectory does (as bclibc's TrajectoryDataFilter::handle_step): a wide adaptive step
+         * that crosses the range limit holds the row at the limit and, when the time step is shorter than the part of the step
+         * past it, time rows after it. The step that crosses the limit is the last one, so no row may lie past the limit: cut the
+         * schedule at the time of the crossing. A step that starts past the limit (the limit is not tested before the third step)
+         * holds no time row at all. */
+        {
+            real_t time_rows_until = end->time;
+            int32_t emit_now = 1;
+            if (req->time_step > REAL_C(0.0) && end->px > req->range_limit_ft)
+            {
+                TINY_BCLIBC_BaseTrajData at_limit;
+                if (start->px > req->range_limit_ft)
+                    emit_now = 0;
+                else if (tiny_bclibc__hermite_at_x(start, end, req->range_limit_ft, &at_limit) && at_limit.time < time_rows_until)
+                    time_rows_until = at_limit.time;
+            }
+            if (emit_now)
+                tiny_bclibc__emit_time_rows(c, start, end, time_rows_until, 0);
+        }
+
+        /* the event rows not yet out: those after the last scheduled row of the step */
+        tiny_bclibc__flush_events(c, REAL_C(0.0), 1);
 
         return c->stream_stop;
     }

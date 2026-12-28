@@ -1519,6 +1519,60 @@ static bool test_time_rows_end_at_range_limit_identity()
     return ok;
 }
 
+// Rows come out ordered by time when several row flags are on (ALL = 31: range, zero, apex, mach, time rows). A wide adaptive step
+// can hold a scheduled (range / time) row and an event (apex, Mach, zero crossing) in either order of time; bclibc's
+// handle_step stable-sorts the rows of one step by time, and tiny_bclibc must emit the same sequence (it used to emit the scheduled
+// rows, then the events in discovery order: a range row before an earlier apex). Same rows in the same order in both engines, for
+// elevations that put the apex before / after the first range row, with and without a wind and time rows.
+static bool test_flag_row_order_identity()
+{
+    bool ok = true;
+    const int32_t all = TINY_BCLIBC_TRAJ_FLAG_ALL;
+    // single precision: the time schedules 0.037 / 0.05 s put a time row within 3e-6 s of a range row (the float clock cannot
+    // keep both: the earlier is cut by its exclusive bound) and a row on the crossing of the line of sight has a height of ~0 that float
+    // resolves to 4e-4 ft, so those two schedules are checked in double only; the order is the same in both
+    std::vector<double> time_steps = {0.0, 0.3};
+    if (!identity::kSingle) { time_steps.push_back(0.037); time_steps.push_back(0.05); }
+    for (const bool wind : {false, true})
+        for (const double elevation : {0.0, 0.01, 0.02, 0.05, 0.1})
+            for (const double range_step : {100.0, 328.084, 1000.0})
+                for (const double time_step : time_steps)
+                {
+                    bclibc::BCLIBC_BaseEngine bc_eng;
+                    init_bclibc_engine(bc_eng, wind ? make_bclibc_shot_props_wind(elevation) : make_bclibc_shot_props(elevation));
+                    TINY_BCLIBC_CurvePoint tb_curve[kG7TableSize];
+                    TINY_BCLIBC_ShotProps tb_props;
+                    TINY_BCLIBC_Wind tb_wind;
+                    const int rc = wind ? make_tiny_bclibc_shot_props_wind(&tb_props, tb_curve, &tb_wind, elevation)
+                                        : make_tiny_bclibc_shot_props(&tb_props, tb_curve, elevation);
+                    if (rc != TINY_BCLIBC_OK) return false;
+
+                    std::vector<bclibc::BCLIBC_TrajectoryData> bc;
+                    bclibc::BCLIBC_TerminationReason reason = bclibc::BCLIBC_TerminationReason::NO_TERMINATE;
+                    bc_eng.integrate_filtered(3000.0, range_step, time_step, bclibc::BCLIBC_TRAJ_FLAG_ALL, bc, reason, nullptr);
+
+                    TINY_BCLIBC_TrajectoryRequest req;
+                    req.range_limit_ft = 3000.0; req.range_step_ft = range_step; req.time_step = time_step;
+                    req.filter_flags = all;
+                    int32_t written = 0, total = 0, rsn = 0;
+                    tiny_bclibc_integrate(&tb_props, &req, nullptr, 0, &written, &total, &rsn);
+                    std::vector<TINY_BCLIBC_TrajectoryData> tb(static_cast<size_t>(total));
+                    tiny_bclibc_integrate(&tb_props, &req, tb.data(), total, &written, &total, &rsn);
+                    tb.resize(static_cast<size_t>(written));
+
+                    char name[128];
+                    std::snprintf(name, sizeof name, "flag row order / %s / elevation %g / range_step %g / time_step %g",
+                                  wind ? "wind" : "no wind", elevation, range_step, time_step);
+                    ok &= identity::compare_trajectories(bc, tb, name, kTsitourasAbsFloor, kTsitourasRelTol);
+                    // time never goes back in either engine (a row of the same time may follow: an event on a scheduled row)
+                    for (size_t i = 1; i < bc.size(); ++i)
+                        if (bc[i].time < bc[i - 1].time) { std::printf("FAIL: %s: bclibc row %zu earlier than row %zu\n", name, i, i - 1); ok = false; }
+                    for (size_t i = 1; i < tb.size(); ++i)
+                        if (tb[i].time < tb[i - 1].time) { std::printf("FAIL: %s: tiny_bclibc row %zu (t=%.6f, flag %d) earlier than row %zu (t=%.6f, flag %d)\n", name, i, (double)tb[i].time, (int)tb[i].flag, i - 1, (double)tb[i - 1].time, (int)tb[i - 1].flag); ok = false; }
+                }
+    return ok;
+}
+
 // A flight that stops on a minimum velocity, a minimum altitude or a maximum drop ends AT the event in the adaptive engine, not
 // at the end of the wide step that crossed it (the last row lay up to 0.16 s, tens of feet, past the limit; time rows between the
 // event and the step end were emitted). bclibc and tiny_bclibc (Tsitouras) give the same rows, the last of which lies on the limit
@@ -1745,6 +1799,7 @@ int main()
     all_pass &= test_g7_basic_tsitouras_parity();
     all_pass &= test_g7_basic_zero_angle();
     all_pass &= test_g7_basic_zero_point();
+    all_pass &= test_flag_row_order_identity();
     all_pass &= test_stop_events_identity();
     all_pass &= test_exact_cant_zero();
     all_pass &= test_g7_basic_find_apex();
