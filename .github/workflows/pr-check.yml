@@ -5,6 +5,13 @@ on:
     branches: [main, develop]
   workflow_dispatch:
 
+# One run per pull request: a newer push cancels the superseded run (the scarce macOS runners are not kept busy by an outdated head).
+# Only pull_request runs are cancelled; a manual run (workflow_dispatch) is grouped by its ref and never cancelled. Called workflows
+# (build-lib.yml) have no concurrency block of their own, so nothing collides with this group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     strategy:
