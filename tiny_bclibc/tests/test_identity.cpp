@@ -1593,7 +1593,8 @@ static bool test_stop_events_identity()
     const double band = identity::by_precision(1e-2, 5e-2);
     bool ok = true;
     for (const Limit &L : limits)
-        for (const double time_step : {0.0, 0.1})
+        for (const int filter_flags : {(int)bclibc::BCLIBC_TRAJ_FLAG_RANGE, (int)bclibc::BCLIBC_TRAJ_FLAG_ALL})
+        for (const double time_step : {0.0, 0.02})
         {
             bclibc::BCLIBC_BaseEngine bc_eng;
             init_bclibc_engine(bc_eng, make_bclibc_shot_props(L.elevation_rad));
@@ -1606,20 +1607,19 @@ static bool test_stop_events_identity()
 
             std::vector<bclibc::BCLIBC_TrajectoryData> bc;
             bclibc::BCLIBC_TerminationReason reason = bclibc::BCLIBC_TerminationReason::NO_TERMINATE;
-            bc_eng.integrate_filtered(20000.0, 500.0, time_step, bclibc::BCLIBC_TRAJ_FLAG_RANGE, bc, reason, nullptr);
+            bc_eng.integrate_filtered(20000.0, 500.0, time_step, (bclibc::BCLIBC_TrajFlag)filter_flags, bc, reason, nullptr);
 
             TINY_BCLIBC_TrajectoryRequest req;
             req.range_limit_ft = 20000.0; req.range_step_ft = 500.0; req.time_step = time_step;
-            req.filter_flags = TINY_BCLIBC_TRAJ_FLAG_RANGE;
+            req.filter_flags = filter_flags;
             int32_t written = 0, total = 0, rsn = 0;
             tiny_bclibc_integrate(&tb_props, &req, nullptr, 0, &written, &total, &rsn);
             std::vector<TINY_BCLIBC_TrajectoryData> tb(static_cast<size_t>(total));
             tiny_bclibc_integrate(&tb_props, &req, tb.data(), total, &written, &total, &rsn);
             tb.resize(static_cast<size_t>(written));
 
-            // tiny_bclibc adds no terminal row (bclibc's finalize does): it hands the exact terminal state out through
-            // tiny_bclibc_integrate_stream's out_final_raw. So the rows are compared without bclibc's terminal row, and that
-            // row with the final state.
+            // The rows are bclibc's including the terminal row (flag 0, the state of the last accepted step, which lies on the
+            // limit): tiny_bclibc_integrate appends it as bclibc's finalize() does. out_final_raw is that same state.
             TINY_BCLIBC_BaseTrajData fin;
             std::memset(&fin, 0, sizeof fin);
             int32_t stream_total = 0, stream_reason = 0;
@@ -1627,10 +1627,11 @@ static bool test_stop_events_identity()
                                          &stream_total, &stream_reason, &fin);
 
             char name[96];
-            std::snprintf(name, sizeof name, "stop event / %s / time_step %g", L.name, time_step);
+            std::snprintf(name, sizeof name, "stop event / %s / flags %d / time_step %g", L.name, filter_flags, time_step);
             if (bc.size() < 3 || tb.size() < 2) { std::printf("FAIL: %s: too few rows (%zu, %zu)\n", name, bc.size(), tb.size()); ok = false; continue; }
             const bclibc::BCLIBC_TrajectoryData bc_terminal = bc.back();
-            bc.pop_back();
+            if (bc_terminal.flag != bclibc::BCLIBC_TRAJ_FLAG_NONE) { std::printf("FAIL: %s: the last bclibc row (flag %d) is not a terminal row\n", name, (int)bc_terminal.flag); ok = false; }
+            if (tb.back().flag != 0 || tb.back().time != static_cast<real_t>(fin.time)) { std::printf("FAIL: %s: the last tiny_bclibc row (flag %d, t=%.9g) is not the terminal state (t=%.9g)\n", name, (int)tb.back().flag, (double)tb.back().time, (double)fin.time); ok = false; }
             ok &= identity::compare_trajectories(bc, tb, name, kTsitourasAbsFloor, kTsitourasRelTol);
             const double fin_v = std::sqrt(static_cast<double>(fin.vx) * fin.vx + static_cast<double>(fin.vy) * fin.vy + static_cast<double>(fin.vz) * fin.vz);
             ok &= identity::compare_scalar("terminal time", static_cast<double>(fin.time), bc_terminal.time, 1e-4 * bc_terminal.time + identity::by_precision(1e-9, 1e-5));
@@ -1645,6 +1646,41 @@ static bool test_stop_events_identity()
                 if ((L.kind == 'v' ? r.velocity_fps : r.height_ft) < L.limit - band) { std::printf("FAIL: %s: bclibc row at t=%.5f is beyond the limit\n", name, r.time); ok = false; }
             for (const auto &r : tb)
                 if ((L.kind == 'v' ? static_cast<double>(r.velocity_fps) : static_cast<double>(r.height_ft)) < L.limit - band) { std::printf("FAIL: %s: tiny_bclibc row at t=%.5f is beyond the limit\n", name, (double)r.time); ok = false; }
+        }
+    return ok;
+}
+
+// A flight that ends at the range limit has no terminal row (TARGET_RANGE_REACHED): the rows are bclibc's, none more. The range
+// limit lies between range rows (limit 2250 ft, step 500) and on one (limit 2000 ft).
+static bool test_range_end_has_no_terminal_row()
+{
+    bool ok = true;
+    for (const double limit : {2250.0, 2000.0})
+        for (const double time_step : {0.0, 0.02})
+        {
+            bclibc::BCLIBC_BaseEngine bc_eng;
+            init_bclibc_engine(bc_eng, make_bclibc_shot_props(0.0));
+            TINY_BCLIBC_CurvePoint tb_curve[kG7TableSize];
+            TINY_BCLIBC_ShotProps tb_props;
+            if (make_tiny_bclibc_shot_props(&tb_props, tb_curve, 0.0) != TINY_BCLIBC_OK) return false;
+            std::vector<bclibc::BCLIBC_TrajectoryData> bc;
+            bclibc::BCLIBC_TerminationReason reason = bclibc::BCLIBC_TerminationReason::NO_TERMINATE;
+            bc_eng.integrate_filtered(limit, 500.0, time_step, bclibc::BCLIBC_TRAJ_FLAG_RANGE, bc, reason, nullptr);
+            TINY_BCLIBC_TrajectoryRequest req;
+            req.range_limit_ft = limit; req.range_step_ft = 500.0; req.time_step = time_step;
+            req.filter_flags = TINY_BCLIBC_TRAJ_FLAG_RANGE;
+            int32_t written = 0, total = 0, rsn = 0;
+            tiny_bclibc_integrate(&tb_props, &req, nullptr, 0, &written, &total, &rsn);
+            std::vector<TINY_BCLIBC_TrajectoryData> tb(static_cast<size_t>(total));
+            tiny_bclibc_integrate(&tb_props, &req, tb.data(), total, &written, &total, &rsn);
+            tb.resize(static_cast<size_t>(written));
+            char name[96];
+            std::snprintf(name, sizeof name, "range end / limit %g / time_step %g", limit, time_step);
+            if (reason != bclibc::BCLIBC_TerminationReason::TARGET_RANGE_REACHED || rsn != TINY_BCLIBC_TERM_TARGET_RANGE_REACHED)
+            { std::printf("FAIL: %s: the flight did not end at the range limit (%d, %d)\n", name, (int)reason, (int)rsn); ok = false; }
+            for (const auto &r : tb)
+                if (r.flag == 0 && &r != &tb.front()) { std::printf("FAIL: %s: a terminal row after the range limit (t=%.6f)\n", name, (double)r.time); ok = false; }
+            ok &= identity::compare_trajectories(bc, tb, name, kTsitourasAbsFloor, kTsitourasRelTol);
         }
     return ok;
 }
@@ -1801,6 +1837,7 @@ int main()
     all_pass &= test_g7_basic_zero_point();
     all_pass &= test_flag_row_order_identity();
     all_pass &= test_stop_events_identity();
+    all_pass &= test_range_end_has_no_terminal_row();
     all_pass &= test_exact_cant_zero();
     all_pass &= test_g7_basic_find_apex();
     all_pass &= test_g7_find_apex_first_step();

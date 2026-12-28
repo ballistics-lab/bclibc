@@ -226,6 +226,14 @@ for (int i = 0; i < written; i++)
            rows[i].distance_ft, rows[i].velocity_fps, rows[i].height_ft);
 ```
 
+A flight that stops on a limit before the range limit (`reason` is `TINY_BCLIBC_TERM_MIN_VELOCITY_REACHED`,
+`_MAX_DROP_REACHED` or `_MIN_ALTITUDE_REACHED`) ends with a terminal row (flag 0) at the state of its last step, which lies on
+the limit, as bclibc's `BCLIBC_TrajectoryDataFilter::finalize` and the Python spec: `total` counts it, so the sizing call
+(`buf = NULL`) gives the room it needs. A flight that reaches the range limit has none. An event row (ZERO / MACH / APEX) on
+the last instant does not stand for it: the terminal row follows it. `tiny_bclibc_integrate_stream` hands out the same rows
+(the terminal row is the last callback, unless the callback asked to stop) and `out_final_raw` is its state. The start row is
+always the first row (a RANGE row when a range or time step is requested, else flag 0).
+
 ### 2. Zero + corrections
 
 `find_zero_angle` returns the barrel elevation in radians. You must store it in

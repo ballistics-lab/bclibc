@@ -255,6 +255,33 @@ namespace
             CHECK(bc_has && t_has, "[%s] el %g: no ZERO_DOWN row (bclibc %d, tiny %d)", c.name, elevation, (int)bc_has, (int)t_has);
         CHECK(t_has == bc_has, "[%s] ZERO_DOWN row: tiny %d bclibc %d", c.name, (int)t_has, (int)bc_has);
         CHECK(std::fabs(t_x - bc_x) < 0.05 + kRelTol * std::fabs(bc_x), "[%s] ZERO_DOWN row distance %g vs %g", c.name, t_x, bc_x);
+
+        // The terminal row. bclibc's finalize() appends it to the rows of a flight that did not reach the range limit, also when the
+        // ZERO_DOWN row lies on the last instant (a flight that ends AT the crossing: max drop 0 against a sight line at the muzzle
+        // height; the row was lost when the event row was at exactly the terminal time). tiny_bclibc adds no terminal row: it hands the
+        // terminal state out through tiny_bclibc_integrate_stream's out_final_raw, so its rows are bclibc's without the last one,
+        // and that state lies at the time of bclibc's terminal row.
+        if (breason != bclibc::BCLIBC_TerminationReason::TARGET_RANGE_REACHED && recs.size() >= 2)
+        {
+            const auto &bc_last = recs.back();
+            CHECK((bc_last.flag & (bclibc::BCLIBC_TRAJ_FLAG_ZERO | bclibc::BCLIBC_TRAJ_FLAG_MACH | bclibc::BCLIBC_TRAJ_FLAG_APEX)) == 0,
+                  "[%s] el %g: the last bclibc row is an event row (flag %d), no terminal row", c.name, elevation, (int)bc_last.flag);
+            CHECK(static_cast<size_t>(written) == recs.size(), "[%s] el %g: tiny rows %d, bclibc rows %zu", c.name,
+                  elevation, (int)written, recs.size());
+            TINY_BCLIBC_BaseTrajData fin;
+            std::memset(&fin, 0, sizeof fin);
+            int32_t stream_total = 0, stream_reason = 0;
+            tiny_bclibc_integrate_stream(&props, &req, [](const TINY_BCLIBC_TrajectoryData *, void *) -> int32_t { return 0; }, nullptr,
+                                         &stream_total, &stream_reason, &fin);
+            // (a horizontal shot starts on the limit it ends at: single precision takes another first step than bclibc there)
+            if (elevation > 0.0)
+                CHECK(std::fabs((double)fin.time - bc_last.time) < 1e-6 + kRelTol * bc_last.time, "[%s] el %g: terminal time tiny %g bclibc %g",
+                      c.name, elevation, (double)fin.time, bc_last.time);
+            if (written > 0)
+                CHECK(buf[written - 1].flag == 0, "[%s] el %g: the last tiny row (flag %d) is not a terminal row", c.name, elevation, (int)buf[written - 1].flag);
+            if (t_has && written > 0)
+                CHECK((double)fin.time >= (double)buf[written - 1].time, "[%s] el %g: terminal state before the last row", c.name, elevation);
+        }
     }
 
     // The search of py-ballisticcalc's BaseIntegrationEngine._find_max_range, driven through the integrate entry: a golden

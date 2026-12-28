@@ -639,6 +639,18 @@ target_compile_features(bclibc_test_cant_max_range_bracket PRIVATE cxx_std_17)
 add_test(NAME bclibc_test_cant_max_range_bracket COMMAND bclibc_test_cant_max_range_bracket)
 set_tests_properties(bclibc_test_cant_max_range_bracket PROPERTIES TIMEOUT 600)
 
+# The terminal row of a flight that ends at a limit is a row of its own, also when an event row (the ZERO_DOWN crossing of a max-drop-0
+# flight) lies on the last instant: the end point of an incomplete trajectory was lost since #67 (js-ballistics test_end_points_are_included).
+add_executable(bclibc_test_terminal_row_after_event
+    test_terminal_row_after_event.cpp
+    "${BCLIBC_SRC_DIR}/ffi/bclibc_ffi.cpp"
+)
+target_link_libraries(bclibc_test_terminal_row_after_event PRIVATE bclibc_core)
+target_include_directories(bclibc_test_terminal_row_after_event PRIVATE "${BCLIBC_INCLUDE_DIR}" "${CMAKE_BINARY_DIR}/generated")
+target_compile_features(bclibc_test_terminal_row_after_event PRIVATE cxx_std_17)
+add_test(NAME bclibc_test_terminal_row_after_event COMMAND bclibc_test_terminal_row_after_event)
+set_tests_properties(bclibc_test_terminal_row_after_event PROPERTIES TIMEOUT 120)
+
 # These tests compile src/ffi/bclibc_ffi.cpp into the executable (one copy of the core, no DLL): on Windows the header
 # must declare its functions dllexport (a definition of a dllimport function is an error on MSVC).
 if(WIN32)
@@ -651,6 +663,7 @@ if(WIN32)
         bclibc_test_time_rows_before_range_end
         bclibc_test_adaptive_endings
         bclibc_test_adaptive_stop_events
+        bclibc_test_terminal_row_after_event
         bclibc_test_min_steps_gate
         bclibc_test_zero_ridder_angle
         bclibc_test_lofted_bound

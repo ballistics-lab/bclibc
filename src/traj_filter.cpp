@@ -113,7 +113,26 @@ namespace bclibc
         {
             const auto last_record = this->get_record(-1);
             const auto *last = last_record.has_value() ? &last_record.value() : nullptr;
-            if (last != nullptr && this->prev_data.time > last->get().time)
+            // The terminal row is a sample of its own: a physical event (ZERO / MACH / APEX / MRT) that lies on the last
+            // instant of the flight does not stand for it (the Python spec keeps both rows: its event row is at the root, the
+            // terminal row at the step end, and an adaptive engine that ends the step AT the event, a maximum drop of 0 against
+            // a line of sight at the muzzle height, puts both at one time). Only a scheduled (RANGE) or terminal row already at
+            // the last instant is the terminal row, and no second one follows it.
+            bool need_terminal = last != nullptr && this->prev_data.time > last->get().time;
+            if (last != nullptr && !need_terminal && !(this->prev_data.time < last->get().time))
+            {
+                constexpr int kEventFlags = BCLIBC_TRAJ_FLAG_ZERO | BCLIBC_TRAJ_FLAG_MACH | BCLIBC_TRAJ_FLAG_APEX | BCLIBC_TRAJ_FLAG_MRT;
+                need_terminal = true;
+                for (auto it = this->records.rbegin(); it != this->records.rend() && it->time == this->prev_data.time; ++it)
+                {
+                    if (!(static_cast<int>(it->flag) & kEventFlags))
+                    {
+                        need_terminal = false;
+                        break;
+                    }
+                }
+            }
+            if (need_terminal)
             {
                 const auto fin_result = BCLIBC_TrajectoryData::from_base(this->props, this->prev_data);
                 if (has_error(fin_result)) return fin_result.error();

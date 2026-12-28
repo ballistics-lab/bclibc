@@ -11,6 +11,30 @@ The C ABI v3 release: the version of the interface is `BCLIBCFFI_ABI_VERSION_*` 
 it from the `v3.0.0` tag on (until then it is the git describe of the build). Nothing here is tagged or released.
 
 ### Fixed
+- **`tiny_bclibc_integrate` / `_stream` end a flight that stopped on a limit with the terminal row, as bclibc and the spec (behaviour change for tiny users: one more row).**
+  bclibc's `BCLIBC_TrajectoryDataFilter::finalize` appends the state of the last accepted step (flag 0) to the rows of every flight whose reason is not
+  TARGET_RANGE_REACHED (minimum velocity / minimum altitude / maximum drop); tiny_bclibc returned the rows without it and gave the state only through `out_final_raw`, so
+  every consumer added the row itself (tiny-bclibc-wasm-py's convergence test, MicroPython's strict xfail `tiny-no-terminal-row`: `steep_down_45` 5 rows against the spec's 6,
+  `min_velocity_stop` 9 against 10). The row is now produced by `tiny_bclibc__integrate_finish` with the same rule as the C++ one (including the fix above: it follows an
+  event row that lies on the last instant, and is not added after a row without an event flag there): `out_total` counts it (the two-call sizing protocol is unchanged), the
+  stream delivers it as the last callback (not after a stop the callback asked for), `out_final_raw` is unchanged (the state of that row). A flight that reaches the range limit
+  has no terminal row. The start row is now always recorded, as bclibc's (flag 0 when neither a range step nor a time step is requested; it was dropped then): a request
+  with `range_step_ft = 0` and `time_step = 0` gets one more row at the start. Consumers that append the terminal row from `out_final_raw` must drop that (a flight stopped
+  on a limit would get it twice): `tbw_integrate` rows now end with it, `[4..11]` is unchanged. New `tiny_bclibc/tests/test_fixture_stop_rows.cpp` (the two stop cases of the
+  convergence fixture, rows 6 and 10, numbers of the spec) and the identity test `test_stop_events_identity` compares the rows including the terminal row (flags RANGE / ALL,
+  time steps 0 / 0.02, four limits) plus a flight that ends at the range limit.
+- **The terminal row of a flight that ends at a limit is not lost when an event row lies on the last instant (`BCLIBC_TrajectoryDataFilter::finalize`).** Regression of #67:
+  with the root at the very end of the interval accepted, a flight whose last step ends AT its ZERO_DOWN crossing (an adaptive engine, maximum drop 0 / minimum altitude 0 against a
+  line of sight at the muzzle height) reports the ZERO_DOWN row at exactly the terminal time, and `finalize` (which appended the terminal row only when the terminal time was later
+  than the last row) added none: with the filter flags ZERO_DOWN / ZERO / ALL the rows were `[start, ZERO_DOWN]` instead of `[start, ZERO_DOWN, terminal (flag 0)]`, and a wrapper
+  that builds its sample table from the RANGE / flag-less rows (py-ballisticcalc `HitResult.samples`, js-ballistics) lost the end point of the incomplete trajectory
+  (js-ballistics `incomplete-shot` `test_end_points_are_included`, 13 failures with Cash-Karp / Dormand-Prince / Tsitouras on the shot 46.277 deg, 5281 m; it depends on the last bit of
+  the step time whether the two rows have the same time, so one adaptive method showed it and another did not). The Python spec keeps both rows (the event row at the root and the
+  terminal row at the end of the step; its SciPy engine, which ends at the event, gives them 2.5e-12 s apart) and never merges an event with a scheduled / terminal row. `finalize`
+  now appends the terminal row unless a row without an event flag (RANGE, or an earlier terminal row) already lies on the last instant. The row sets of the fixed-step engines,
+  the range-limit endings and every convergence fixture case are unchanged. `tiny_bclibc` has the same rule now (next entry; `test_degenerate_limits` checks the ZERO_DOWN
+  integrations against bclibc). New `tests/test_terminal_row_after_event.cpp` (the shot with all six methods and the flags ALL / ZERO_DOWN / RANGE / NONE, and the filter alone with an event row at exactly the
+  terminal time). Wrappers need only the repin.
 - **`tiny_bclibc_find_apex` refuses a shot that is not aimed above the horizontal, as bclibc does.** `BCLIBC_BaseEngine::find_apex` returns an invalid-argument error ("Barrel
   elevation must be greater than 0 to find apex") for `barrel_elevation <= 0` (py-ballisticcalc: `ValueError`); tiny_bclibc answered OK with a row at the muzzle (distance 0) for
   elevation 0, and a runtime error (`TINY_BCLIBC_ERR_RUNTIME`) for a negative one. It now returns `TINY_BCLIBC_ERR_INVALID_ARG` (after the gravity check, as bclibc). Wrappers that
