@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "verified_utc": "2027-01-01",
+  "bclibc_main": "b4d455273d1a93675cd0859ed7987b302d61bdcb",
+  "abi": {
+    "version": "3.0.0",
+    "symbols": 45,
+    "layout_values": 97,
+    "soname": "libbclibc_ffi.so.3",
+    "v3_tag_exists": false
+  },
+  "fixture": {
+    "schema": 1,
+    "cases": 1278,
+    "tiny_supported": 209,
+    "tiny_skipped": 1069,
+    "coriolis": "excluded (C13b)"
+  },
+  "wrappers": {
+    "py_exts": {
+      "repo": "o-murphy/py-ballisticcalc",
+      "branch": "master",
+      "head": "784d26de2829bc8d5c09c7fdd2d10f4b82ae6d5b",
+      "pin": "8b49e3fe0871a230175b729e6f03376d0cfc0d01",
+      "symbols": "45/45",
+      "soname": "n/a",
+      "layout": "gap",
+      "version_rule": "ok",
+      "pre_tag_skip": true,
+      "status_mapping": "ok",
+      "convergence_passed": 1278,
+      "convergence_in_pr_ci": false
+    },
+    "py_ctypes": {
+      "repo": "o-murphy/py-ballisticcalc",
+      "branch": "master",
+      "head": "784d26de2829bc8d5c09c7fdd2d10f4b82ae6d5b",
+      "pin": "8b49e3fe0871a230175b729e6f03376d0cfc0d01",
+      "symbols": "45/45",
+      "soname": "ok",
+      "layout": "ok",
+      "version_rule": "ok",
+      "pre_tag_skip": true,
+      "status_mapping": "ok",
+      "convergence_passed": 1278,
+      "convergence_in_pr_ci": true
+    },
+    "js_ballistics": {
+      "repo": "o-murphy/js-ballistics",
+      "branch": "master",
+      "head": "0feea8a4d085912edb7031b7f4035a7cdfcc253b",
+      "pin": "8b49e3fe0871a230175b729e6f03376d0cfc0d01",
+      "symbols": "45/45",
+      "soname": "n/a",
+      "layout": "ok",
+      "version_rule": "ok",
+      "pre_tag_skip": true,
+      "status_mapping": "ok",
+      "convergence_passed": 1278,
+      "convergence_in_pr_ci": true,
+      "suite_passed": 6087
+    },
+    "dart_bclibc": {
+      "repo": "ballistics-lab/dart-bclibc",
+      "branch": "main",
+      "head": "67136d77404933043423e23e5c34036d9ae0afdb",
+      "pin": "8b49e3fe0871a230175b729e6f03376d0cfc0d01",
+      "symbols": "45/45",
+      "soname": "n/a",
+      "layout": "ok",
+      "version_rule": "ok",
+      "pre_tag_skip": true,
+      "status_mapping": "ok",
+      "convergence_passed": 1278,
+      "convergence_in_pr_ci": true,
+      "suite_passed": 1586
+    },
+    "tiny_bclibc_wasm_py": {
+      "repo": "ballistics-lab/tiny-bclibc-wasm-py",
+      "branch": "main",
+      "head": "1e74e031ca9651c6ee9a39464a3154862a5e3235",
+      "pin": "8b49e3fe0871a230175b729e6f03376d0cfc0d01",
+      "symbols": "n/a",
+      "soname": "n/a",
+      "layout": "n/a",
+      "version_rule": "n/a",
+      "pre_tag_skip": false,
+      "status_mapping": "n/a",
+      "convergence_passed": 209,
+      "convergence_skipped": 1069,
+      "convergence_in_pr_ci": true
+    },
+    "micropython_bclibc": {
+      "repo": "ballistics-lab/micropython-bclibc",
+      "branch": "main",
+      "head": "f2b8c7af8f75cee5b3fbd23e82eee75f117d8b86",
+      "pin": "8b49e3fe0871a230175b729e6f03376d0cfc0d01",
+      "symbols": "n/a",
+      "soname": "n/a",
+      "layout": "n/a",
+      "version_rule": "n/a",
+      "pre_tag_skip": false,
+      "status_mapping": "n/a",
+      "convergence_passed": 209,
+      "convergence_skipped": 1069,
+      "convergence_in_pr_ci": true
+    }
+  }
+}
